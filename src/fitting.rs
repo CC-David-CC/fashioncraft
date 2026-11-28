@@ -893,7 +893,7 @@ impl FittingProject {
     }
 }
 
-fn mesh_signature(template: &GarmentTemplate, g: &CompiledGarment) -> Result<String, String> {
+pub(crate) fn mesh_signature(template: &GarmentTemplate, g: &CompiledGarment) -> Result<String, String> {
     // Stable FNV-1a fingerprint, not a security/integrity hash.
     let mut hash = 0xcbf29ce484222325_u64;
     let mut append = |bytes: &[u8]| {

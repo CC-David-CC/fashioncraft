@@ -1,0 +1,47 @@
+.fashioncraft-app {
+  --fashioncraft-surface: light-dark(#eff3ef, #202b28);
+  --fashioncraft-ink: light-dark(#172d29, #e5efec);
+  --fashioncraft-border: light-dark(#b5c9c1, #566e66);
+  --fashioncraft-focus: light-dark(#234b43, #a5dfd0);
+  --fashioncraft-board: light-dark(#d8e6dc, #1b2723);
+  --fashioncraft-edge: light-dark(#203936, #b0d7cb);
+  background: var(--fashioncraft-surface);
+  color: var(--fashioncraft-ink);
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: .5rem;
+  min-height: 0;
+  overflow: auto;
+  padding: .65rem;
+}
+.fashioncraft-app button,
+.fashioncraft-app input,
+.fashioncraft-app select { font: inherit; }
+.fashioncraft-app button { min-height: 2rem; }
+.fashioncraft-app :is(button, input, select):focus-visible {
+  outline: 2px solid var(--fashioncraft-focus);
+  outline-offset: 2px;
+}
+.fashioncraft-app label { align-items: center; display: inline-flex; flex-wrap: wrap; gap: .3rem; }
+.fashioncraft-app input[type=number] { max-width: 5.5rem; }
+.fashioncraft-app select { max-width: 13rem; }
+.fashioncraft-app .fashioncraft-toolbar,
+.fashioncraft-app .fashioncraft-controls { align-items: center; display: flex; flex-wrap: wrap; gap: .4rem .6rem; }
+.fashioncraft-app .fashioncraft-controls { border-top: 1px solid var(--fashioncraft-border); padding-top: .5rem; }
+.fashioncraft-app .fashioncraft-status { min-height: 1.25em; overflow-wrap: anywhere; }
+.fashioncraft-app .fashioncraft-views {
+  display: grid;
+  gap: .55rem;
+  grid-template-columns: repeat(auto-fit,minmax(min(16rem,100%),1fr));
+}
+.fashioncraft-app .fashioncraft-pattern,
+.fashioncraft-app .fashioncraft-drape { color: inherit; min-width: 0; }
+.fashioncraft-app .fashioncraft-drape > :not(canvas) { margin: 0 .35rem .3rem 0; }
+.fashioncraft-app svg,
+.fashioncraft-app canvas { border-radius: .25rem; display: block; height: clamp(12rem,36vh,30rem); margin-top: .3rem; width: 100%; }
+.fashioncraft-app svg { background: var(--fashioncraft-board); }
+.fashioncraft-app svg polyline { stroke: var(--fashioncraft-edge); }
+.fashioncraft-app svg [role=button] { cursor: pointer; }
+.fashioncraft-app svg [role=button]:focus { outline: 3px solid var(--fashioncraft-focus); }
+.fashioncraft-app canvas { background: #192624; }

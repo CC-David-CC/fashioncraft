@@ -331,7 +331,7 @@ impl VbdSolver {
             return Err("Final diagnostics requires x_new - x_old = dt * v_new".into());
         }
 
-        let start = std::time::Instant::now();
+        let start = crate::clock::Instant::now();
         let accepted_positions = self.world.positions(&accepted.x);
         let mut verifier = self.world.clone();
         let contacts = verifier.detect(

@@ -63,3 +63,14 @@ pub mod usd_export;
 pub mod usd_import;
 pub mod vbd;
 pub mod weld;
+
+
+#[cfg(all(target_arch = "wasm32", feature = "web"))]
+mod web;
+
+mod clock {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use std::time::Instant;
+    #[cfg(target_arch = "wasm32")]
+    pub use web_time::Instant;
+}
