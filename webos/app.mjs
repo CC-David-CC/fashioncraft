@@ -367,7 +367,13 @@ export function mount(host) {
     const file=host.w.launchContext;
     if (file) {
       if (file.storage!=='account' || file.owner!==owner) throw Error('Open a garment from your Files.');
-      await load(pathName(file.path),file.restore?null:file.sha256);
+      try {
+        await load(pathName(file.path),file.restore?null:file.sha256);
+      } catch (error) {
+        check();
+        host.desktop.updateAccountFileBinding(host.w,{owner,path:null,sha256:null});
+        text(error.message);
+      }
     } else text('FashionCraft is ready');
     initialized=true; stateButtons();
   })();
