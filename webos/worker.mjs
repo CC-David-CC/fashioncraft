@@ -21,7 +21,7 @@ self.addEventListener('message', async ({data: {id, op, value}}) => {
         data = {avatar: JSON.parse(editor.avatar_json()), view: JSON.parse(editor.view())};
         break;
       case 'document':
-        data = editor.document();
+        data = editor.document(value);
         break;
       case 'avatar':
         editor.open_avatar(value);

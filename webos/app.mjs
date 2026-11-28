@@ -38,7 +38,7 @@ export function mount(host) {
   const worker = new Worker(new URL('./webos/worker.mjs',import.meta.url),{type:'module'});
   const pendingMessages = new Map(), buttons = [];
   let requestId = 0, view, avatar, selected, ctx, binding, pending, unregister, paused = false, dirty = false;
-  let legacyTemplate = false, avatarChanged = false;
+  let templateFormat = null, avatarChanged = false;
   let alive = true, initialized = false, playing = false, timer;
 
   function check() {
@@ -143,7 +143,7 @@ export function mount(host) {
   button(header,'New garment',() => run(async () => {
     if (!(await discard())) return;
     const result=await ask('new',template.value);
-    binding=null; legacyTemplate=false; avatarChanged=false;
+    binding=null; templateFormat=null; avatarChanged=false;
     host.desktop.updateAccountFileBinding(host.w,{owner,path:null,sha256:null});
     dirty=false; setView(result.view); text('New garment');
   }));
@@ -216,7 +216,7 @@ export function mount(host) {
   async function step() {
     const data=await ask('step');
     view.points=data.points; view.time=data.time;
-    if (!legacyTemplate) dirty=true;
+    if (!templateFormat) dirty=true;
     metrics.textContent='Physical time '+data.time.toFixed(3)+' s · '+data.contacts+' contacts';
     renderDrape();
   }
@@ -301,7 +301,7 @@ export function mount(host) {
     } else {
       result = await ask('open',source);
     }
-    legacyTemplate = !fitting; avatarChanged=false;
+    templateFormat = fitting ? null : metadata.format; avatarChanged=false;
     check();
     bind(path,file.sha256);
     setView(result.view); dirty=false;
@@ -341,13 +341,13 @@ export function mount(host) {
       if (!/\.(?:clothcraft|fashioncraft)\.json$/i.test(name)) name+=extension;
       path=pathName((folder==='/'?'':folder+'/')+name);
     }
-    const templateOnly = legacyTemplate && path === binding?.path;
+    const templateOnly = templateFormat && path === binding?.path;
     if (templateOnly && avatarChanged) throw Error('Use Save as to keep the replacement avatar in a fitting project.');
-    const json = templateOnly ? await ask('document') : await fittingDocument(path);
+    const json = templateOnly ? await ask('document',templateFormat) : await fittingDocument(path);
     check();
     const revision=await ctx.files.write(path,new Blob([json],{type:'application/json'}),binding?.path===path?binding.sha256:null,{signal});
     check();
-    bind(path,revision.sha256); legacyTemplate=templateOnly; avatarChanged=false; dirty=false;
+    bind(path,revision.sha256); if (!templateOnly) templateFormat=null; avatarChanged=false; dirty=false;
     text('Saved '+path.split('/').at(-1));
   }
   const ready=(async () => {

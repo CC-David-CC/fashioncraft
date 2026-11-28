@@ -12,6 +12,7 @@ use crate::{
     model::State,
     vbd::{VbdSettings, VbdSolver},
 };
+use crate::garment::template::{LEGACY_TEMPLATE_FORMAT, TEMPLATE_FORMAT};
 use glam::{DVec2, DVec3};
 use serde::Deserialize;
 use serde_json::json;
@@ -181,9 +182,14 @@ impl Workspace {
         self.replace(template)
     }
 
-    pub fn document(&self) -> Result<String, JsValue> {
+    pub fn document(&self, format: &str) -> Result<String, JsValue> {
+        if !matches!(format, LEGACY_TEMPLATE_FORMAT | TEMPLATE_FORMAT) {
+            return Err(error("Unknown garment template format."));
+        }
+        let mut template = self.template.clone();
+        template.format = format.to_owned();
         let encoded =
-            serde_json::to_string_pretty(&self.template).map_err(|e| error(e.to_string()))?;
+            serde_json::to_string_pretty(&template).map_err(|e| error(e.to_string()))?;
         if encoded.len() > MAX_FILE_BYTES {
             return Err(error("This garment exceeds the 2 MiB project limit."));
         }
@@ -286,7 +292,7 @@ impl Workspace {
 
 impl Workspace {
     fn replace(&mut self, template: GarmentTemplate) -> Result<(), JsValue> {
-        if template.format != "marvelous-cloth-template" || !matches!(template.version, 1 | 2) {
+        if template.format != TEMPLATE_FORMAT || !matches!(template.version, 1 | 2) {
             return Err(error(
                 "Choose a FashionCraft garment template, version 1 or 2.",
             ));

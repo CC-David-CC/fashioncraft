@@ -289,7 +289,7 @@ pub struct ArchivedPieces {
 /// Format tag of a native garment template.
 pub const TEMPLATE_FORMAT: &str = "clothcraft-template";
 /// The same format as written by earlier builds of this editor; read as [`TEMPLATE_FORMAT`].
-const LEGACY_TEMPLATE_FORMAT: &str = "marvelous-cloth-template";
+pub(crate) const LEGACY_TEMPLATE_FORMAT: &str = "marvelous-cloth-template";
 
 fn template_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let tag = String::deserialize(d)?;
