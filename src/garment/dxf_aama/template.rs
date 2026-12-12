@@ -453,16 +453,120 @@ const FIT_ERROR_M: f64 = 0.0001;
 const FIT_LENGTH_M: f64 = 0.00002;
 
 /// One boundary rebuilt from the file: where it starts, its cubic handles if it is a curve,
-/// and the file's own points along it.
+/// the file's own points along it, and whether its start is an original turn point.
 struct Boundary {
     start: DVec2,
     curve: Option<[DVec2; 2]>,
     run: Vec<DVec2>,
+    turn_start: bool,
 }
 
-/// The outline as boundaries: each run between split points is a straight boundary, one
-/// cubic, or, when no cubic fits it closely, its own segments.
-fn boundaries(points: &[DVec2], splits: &[usize]) -> Vec<Boundary> {
+/// A projected notch along the outline where piecewise curve fitting should avoid placing an
+/// interior split point so the notch stays at its exact file position.
+struct NotchKeepout {
+    at: DVec2,
+    clearance: f64,
+}
+
+/// Smooth central tangent at an interior sample `run[mid]` (pointing forward along `run`).
+/// Returns `None` at a sharp kink (> 30 degrees) so each half uses its own one-sided tangent.
+fn smooth_tangent(run: &[DVec2], mid: usize) -> Option<DVec2> {
+    let (a, b, c) = (run[mid - 1], run[mid], run[mid + 1]);
+    let (u, v) = ((b - a).normalize_or_zero(), (c - b).normalize_or_zero());
+    if u.dot(v) < 30f64.to_radians().cos() {
+        return None;
+    }
+    let (h0, h1) = (a.distance(b), b.distance(c));
+    if h0 <= 1e-12 || h1 <= 1e-12 {
+        return None;
+    }
+    let t = (c - b) * (h0 / (h1 * (h0 + h1))) + (b - a) * (h1 / (h0 * (h0 + h1)));
+    (t.length_squared() > 1e-24).then_some(t)
+}
+
+/// Recursively fit a run of samples between two turn points into piecewise cubics within
+/// `FIT_ERROR_M` and `FIT_LENGTH_M`, splitting at the sample of largest error (shifted away
+/// from notch keepout zones when possible). Falls back to straight segments only at 2 samples.
+fn fit_span(
+    run: &[DVec2],
+    start_dir: DVec2,
+    end_dir: DVec2,
+    turn_start: bool,
+    keepouts: &[NotchKeepout],
+    out: &mut Vec<Boundary>,
+) {
+    if run.len() <= 2 {
+        out.push(Boundary {
+            start: run[0],
+            curve: None,
+            run: run.to_vec(),
+            turn_start,
+        });
+        return;
+    }
+    let run_len = markings::polyline_length(run);
+    let chord_len = run[0].distance(*run.last().unwrap());
+    let straight_dev = run[1..run.len() - 1]
+        .iter()
+        .map(|p| super::read::segment_distance(*p, run[0], *run.last().unwrap()))
+        .fold(0., f64::max);
+    if straight_dev <= 1e-6 && (chord_len - run_len).abs() <= FIT_LENGTH_M {
+        out.push(Boundary {
+            start: run[0],
+            curve: None,
+            run: run.to_vec(),
+            turn_start,
+        });
+        return;
+    }
+    let (c, error, worst) = curvefit::fit_cubic_with_worst(run, start_dir, end_dir);
+    let fitted = curves::flatten(c, curves::FLATNESS_M)
+        .map(|f| markings::polyline_length(&f))
+        .unwrap_or(f64::INFINITY);
+    if error <= FIT_ERROR_M && (fitted - run_len).abs() <= FIT_LENGTH_M {
+        out.push(Boundary {
+            start: run[0],
+            curve: Some([c[1], c[2]]),
+            run: run.to_vec(),
+            turn_start,
+        });
+        return;
+    }
+    let clear = |idx: usize| {
+        keepouts
+            .iter()
+            .all(|k| run[idx].distance(k.at) >= k.clearance)
+    };
+    let mid = if clear(worst) {
+        worst
+    } else {
+        (1..run.len() - 1)
+            .filter(|&i| clear(i))
+            .min_by_key(|&i| i.abs_diff(worst))
+            .unwrap_or(worst)
+    };
+    let (left_end_dir, right_start_dir) = match smooth_tangent(run, mid) {
+        Some(t) => (t, t),
+        None => {
+            let mut left_back = run[..=mid].to_vec();
+            left_back.reverse();
+            (-start_tangent(&left_back), start_tangent(&run[mid..]))
+        }
+    };
+    fit_span(
+        &run[..=mid],
+        start_dir,
+        left_end_dir,
+        turn_start,
+        keepouts,
+        out,
+    );
+    fit_span(&run[mid..], right_start_dir, end_dir, false, keepouts, out);
+}
+
+/// The outline as boundaries: each run between split points is fitted as one cubic or
+/// recursively split into piecewise cubics within `FIT_ERROR_M` and `FIT_LENGTH_M`.
+fn boundaries(points: &[DVec2], splits: &[usize], keepouts: &[NotchKeepout]) -> Vec<Boundary> {
     let n = points.len();
     let mut out = vec![];
     for (k, &start) in splits.iter().enumerate() {
@@ -475,33 +579,65 @@ fn boundaries(points: &[DVec2], splits: &[usize]) -> Vec<Boundary> {
                 start: run[0],
                 curve: None,
                 run,
+                turn_start: true,
             });
             continue;
         }
         let mut back: Vec<DVec2> = run.clone();
         back.reverse();
-        let (c, error) = curvefit::fit_cubic(&run, start_tangent(&run), -start_tangent(&back));
-        let fitted = curves::flatten(c, curves::FLATNESS_M)
-            .map(|f| markings::polyline_length(&f))
-            .unwrap_or(f64::INFINITY);
-        if error <= FIT_ERROR_M && (fitted - markings::polyline_length(&run)).abs() <= FIT_LENGTH_M
-        {
-            out.push(Boundary {
-                start: run[0],
-                curve: Some([c[1], c[2]]),
-                run,
-            });
-        } else {
-            for w in run.windows(2) {
-                out.push(Boundary {
-                    start: w[0],
-                    curve: None,
-                    run: w.to_vec(),
-                });
-            }
-        }
+        let run_keepouts: Vec<NotchKeepout> = keepouts
+            .iter()
+            .filter(|k| {
+                run.windows(2)
+                    .any(|w| super::read::segment_distance(k.at, w[0], w[1]) <= 0.001)
+            })
+            .map(|k| NotchKeepout {
+                at: k.at,
+                clearance: k.clearance,
+            })
+            .collect();
+        fit_span(
+            &run,
+            start_tangent(&run),
+            -start_tangent(&back),
+            true,
+            &run_keepouts,
+            &mut out,
+        );
     }
     out
+}
+
+/// Project the piece's notches onto the raw outer sew ring so piecewise curve fitting avoids
+/// placing interior fit-splits inside a notch's end clearance.
+fn notch_keepouts(piece: &Piece, frame: &Frame, outline: &[DVec2]) -> Vec<NotchKeepout> {
+    let mut keepouts = vec![];
+    for notch in &piece.notches {
+        let base = frame.map(notch.base);
+        let tip = frame.map(notch.tip);
+        let length = base.distance(tip);
+        if length <= 1e-6 {
+            continue;
+        }
+        let inward = (tip - base) / length;
+        let on_sew = if distance_to(base, outline) < 1e-6 {
+            Some(base)
+        } else {
+            ray_hit(base, inward, &[outline]).map(|t| base + inward * t)
+        };
+        if let Some(at) = on_sew {
+            let kind = match notch.shape {
+                NotchShape::V => NotchKind::V,
+                _ => NotchKind::Slit,
+            };
+            let mark = Notch::new(0.5, length.min(MAX_NOTCH_LENGTH_M), kind);
+            keepouts.push(NotchKeepout {
+                at,
+                clearance: markings::end_clearance(&mark) + 0.0005,
+            });
+        }
+    }
+    keepouts
 }
 
 /// First crossing of the ray `from + t·direction` (t ≥ 0) with any ring, its distance.
@@ -569,7 +705,8 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
         return Err("The outline has fewer than three points".into());
     }
     let splits = split_points(&outline, &turns);
-    let rebuilt = boundaries(&outline, &splits);
+    let keepouts = notch_keepouts(piece, &frame, &outline);
+    let rebuilt = boundaries(&outline, &splits, &keepouts);
     let points: Vec<DVec2> = rebuilt.iter().map(|b| b.start).collect();
     if points.len() > 4096 {
         return Err(format!(
@@ -598,6 +735,9 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
             polygon.curves.insert(name.clone(), c);
         }
     }
+    // Validate the outer contour immediately using compile's own checks: a self-intersecting
+    // or degenerate outline leaves the review as unimportable with the exact reason.
+    let outer = polygon.validate_geometry()?;
 
     // Holes: a cutout's sew line when it has one, else its cut line.
     let cut_outer: Vec<DVec2> = piece.cut.points.iter().map(|p| frame.map(*p)).collect();
@@ -625,6 +765,11 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
             points: hole_points,
             edges: hole_edges,
         });
+        if let Err(reason) = crate::garment::domain::validate(&polygon, &outer) {
+            polygon.holes.pop();
+            notes.push(format!("Cutout {} left out: {reason}", i + 1));
+            continue;
+        }
         hole_cuts.push(sew_hole.map(|_| i));
     }
 
@@ -688,16 +833,32 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
         .into_iter()
         .filter(|(name, _)| polygon.closed_boundary(name).is_some())
         .collect();
+    let outer_count = edges.len();
+    let project_on = |at: DVec2, samples: &[DVec2]| -> Option<(f64, f64, f64)> {
+        let mut walked = 0.;
+        let mut best: Option<(f64, f64)> = None;
+        for w in samples.windows(2) {
+            let d = w[1] - w[0];
+            let len = d.length();
+            let t = ((at - w[0]).dot(d) / (len * len).max(1e-300)).clamp(0., 1.);
+            let gap = at.distance(w[0] + d * t);
+            if best.is_none_or(|(g, _)| gap < g) {
+                best = Some((gap, walked + len * t));
+            }
+            walked += len;
+        }
+        best.map(|(gap, s)| (gap, s / walked.max(1e-300), walked))
+    };
     let material_rings: Vec<&[DVec2]> = std::iter::once(&outline[..])
         .chain(polygon.holes.iter().map(|h| &h.points[..]))
         .collect();
-    let mut dropped = BTreeMap::<&str, usize>::new();
+    let mut dropped = BTreeMap::<String, usize>::new();
     for notch in &piece.notches {
         let base = frame.map(notch.base);
         let tip = frame.map(notch.tip);
         let length = base.distance(tip);
         if length <= 1e-6 {
-            *dropped.entry("of zero length").or_default() += 1;
+            *dropped.entry("zero length".into()).or_default() += 1;
             continue;
         }
         let inward = (tip - base) / length;
@@ -707,33 +868,27 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
             ray_hit(base, inward, &material_rings).map(|t| base + inward * t)
         };
         let Some(at) = on_sew else {
-            *dropped.entry("that do not reach the sew line").or_default() += 1;
+            *dropped
+                .entry("does not reach the sew line".into())
+                .or_default() += 1;
             continue;
         };
         // The boundary it lies on and how far along.
         let best = rings
             .iter()
-            .filter_map(|(name, samples)| {
-                let mut walked = 0.;
-                let mut best: Option<(f64, f64)> = None;
-                for w in samples.windows(2) {
-                    let d = w[1] - w[0];
-                    let len = d.length();
-                    let t = ((at - w[0]).dot(d) / (len * len).max(1e-300)).clamp(0., 1.);
-                    let gap = at.distance(w[0] + d * t);
-                    if best.is_none_or(|(g, _)| gap < g) {
-                        best = Some((gap, walked + len * t));
-                    }
-                    walked += len;
-                }
-                best.map(|(gap, s)| (gap, name, s / walked.max(1e-300), walked))
+            .enumerate()
+            .filter_map(|(idx, (name, samples))| {
+                project_on(at, samples)
+                    .map(|(gap, fraction, total)| (gap, idx, name, fraction, total))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
-        let Some((gap, name, fraction, total)) = best else {
+        let Some((gap, idx, name, fraction, total)) = best else {
             continue;
         };
         if gap > 0.0005 {
-            *dropped.entry("that do not reach the sew line").or_default() += 1;
+            *dropped
+                .entry("does not reach the sew line".into())
+                .or_default() += 1;
             continue;
         }
         let kind = match notch.shape {
@@ -744,7 +899,9 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
                 NotchKind::Slit
             }
         };
-        let mark = Notch::new(fraction, length.min(MAX_NOTCH_LENGTH_M), kind);
+        let depth = length.min(MAX_NOTCH_LENGTH_M);
+        let mut placed_edge = name.clone();
+        let mut mark = Notch::new(fraction, depth, kind);
         if length > MAX_NOTCH_LENGTH_M {
             notes.push(format!(
                 "A notch {:.1} mm deep was shortened to {:.0} mm",
@@ -752,44 +909,117 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
                 MAX_NOTCH_LENGTH_M * 1000.
             ));
         }
-        if markings::validate_notch(&mark, total).is_err() {
-            *dropped.entry("too close to a boundary's end").or_default() += 1;
-            continue;
+        if let Err(reason) = markings::validate_notch(&mark, total) {
+            // If the notch fell inside end clearance of an interior fit-split (not a file
+            // turn point), try placing it on the neighbouring boundary across that split.
+            let mut rescued = false;
+            if idx < outer_count {
+                let clearance = markings::end_clearance(&mark);
+                let dist_start = fraction * total;
+                let dist_end = (1. - fraction) * total;
+                let near_start_split = dist_start < clearance && !rebuilt[idx].turn_start;
+                let near_end_split =
+                    dist_end < clearance && !rebuilt[(idx + 1) % outer_count].turn_start;
+                let neighbor = if near_start_split {
+                    Some(((idx + outer_count - 1) % outer_count, false))
+                } else if near_end_split {
+                    Some(((idx + 1) % outer_count, true))
+                } else {
+                    None
+                };
+                if let Some((n_idx, from_start)) = neighbor {
+                    let (n_name, n_samples) = &rings[n_idx];
+                    if let Some((n_gap, n_frac, n_total)) = project_on(at, n_samples) {
+                        let direct = Notch::new(n_frac, depth, kind);
+                        if n_gap <= 0.0005 && markings::validate_notch(&direct, n_total).is_ok() {
+                            placed_edge = n_name.clone();
+                            mark = direct;
+                            rescued = true;
+                        } else if n_total >= 2. * clearance + 2e-5 {
+                            let shifted_at = if from_start {
+                                (clearance + 1e-5) / n_total
+                            } else {
+                                1. - (clearance + 1e-5) / n_total
+                            };
+                            let shifted = Notch::new(shifted_at, depth, kind);
+                            if markings::validate_notch(&shifted, n_total).is_ok() {
+                                placed_edge = n_name.clone();
+                                mark = shifted;
+                                rescued = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !rescued {
+                *dropped.entry(reason).or_default() += 1;
+                continue;
+            }
         }
-        polygon.notches.entry(name.clone()).or_default().push(mark);
+        polygon.notches.entry(placed_edge).or_default().push(mark);
     }
     for (why, count) in dropped {
-        notes.push(format!("{count} notch(es) {why} left out"));
+        notes.push(format!("{count} notch(es) left out: {why}"));
     }
     for list in polygon.notches.values_mut() {
         list.sort_by(|a, b| a.at.total_cmp(&b.at));
     }
 
-    // Internal lines inside the outline; at most 64 points each.
+    // Internal lines inside the outline; at most 64 points each. An open line endpoint that
+    // falls on the outline or a cutout rim is pulled inward along the line (1 mm, or 10 % for
+    // lines shorter than 10 mm). Any line that still fails compile's domain validation is left
+    // out with a note naming the line.
+    const INTERNAL_END_TOUCH_M: f64 = 0.00015;
+    const INTERNAL_INSET_M: f64 = 0.001;
+    const INTERNAL_SHORT_M: f64 = 0.010;
     for (k, line) in piece.internal.iter().enumerate() {
         let mut points: Vec<DVec2> = line.points.iter().map(|p| frame.map(*p)).collect();
-        if points.iter().any(|p| {
-            !crate::garment::domain::inside(*p, &outline) && distance_to(*p, &outline) > 1e-6
-        }) {
+        if points.len() >= 2 {
+            let mut clean = vec![points[0]];
+            for &p in &points[1..] {
+                if p.distance(*clean.last().unwrap()) >= 1e-6 {
+                    clean.push(p);
+                }
+            }
+            if line.closed && clean.len() > 2 && clean[0].distance(*clean.last().unwrap()) < 1e-6 {
+                clean.pop();
+            }
+            points = clean;
+        }
+        let mut trimmed = 0.;
+        if !line.closed && points.len() >= 2 {
+            let total_len = markings::polyline_length(&points);
+            if total_len > 1e-6 {
+                let inset = if total_len < INTERNAL_SHORT_M {
+                    total_len * 0.1
+                } else {
+                    INTERNAL_INSET_M
+                };
+                let touches = |p: DVec2| -> bool {
+                    distance_to(p, &outer) <= INTERNAL_END_TOUCH_M
+                        || distance_to(p, &outline) <= INTERNAL_END_TOUCH_M
+                        || polygon
+                            .holes
+                            .iter()
+                            .any(|h| distance_to(p, &h.points) <= INTERNAL_END_TOUCH_M)
+                };
+                if touches(points[0]) {
+                    trimmed += trim_polyline_start(&mut points, inset);
+                }
+                if points.len() >= 2 && touches(*points.last().unwrap()) {
+                    trimmed += trim_polyline_end(&mut points, inset);
+                }
+            }
+        }
+        if points.len() < 2 || (line.closed && points.len() < 3) {
             notes.push(format!(
-                "Internal line {} leaves the piece; left out",
+                "Internal line {} has too few points; left out",
                 k + 1
             ));
             continue;
         }
         // An internal line holds at most 64 anchor points.
         let deviation = simplify(&mut points, 64);
-        if deviation > 0. {
-            notes.push(format!(
-                "Internal line {} simplified to {} points (within {:.2} mm)",
-                k + 1,
-                points.len(),
-                deviation * 1000.
-            ));
-        }
-        if points.len() < 2 || (line.closed && points.len() < 3) {
-            continue;
-        }
         polygon.lines.push(InternalLine {
             id: format!("line_{}", k + 1),
             tangents: vec![DVec2::ZERO; points.len()],
@@ -797,6 +1027,26 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
             closed: line.closed,
             group: None,
         });
+        if let Err(reason) = crate::garment::domain::validate(&polygon, &outer) {
+            polygon.lines.pop();
+            notes.push(format!("Internal line {} left out: {reason}", k + 1));
+            continue;
+        }
+        if trimmed > 0. {
+            notes.push(format!(
+                "Internal line {} shortened by {:.2} mm to stay inside the piece",
+                k + 1,
+                trimmed * 1000.
+            ));
+        }
+        if deviation > 0. {
+            notes.push(format!(
+                "Internal line {} simplified to {} points (within {:.2} mm)",
+                k + 1,
+                polygon.lines.last().unwrap().points.len(),
+                deviation * 1000.
+            ));
+        }
     }
 
     let grain_degrees = match piece.grain {
@@ -839,6 +1089,8 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
             piece.annotations.join(" · ")
         ));
     }
+    // Invariant: any piece accepted by `convert` passes compile's geometry validation.
+    polygon.validate_geometry()?;
     Ok(Converted {
         polygon,
         grain_degrees,
@@ -846,6 +1098,43 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
         size: hi - lo,
         notes,
     })
+}
+
+/// Pull the start of an open polyline inward by `distance` metres along the polyline itself.
+/// Returns the distance removed.
+fn trim_polyline_start(points: &mut Vec<DVec2>, distance: f64) -> f64 {
+    if points.len() < 2 || distance <= 0. {
+        return 0.;
+    }
+    let mut left = distance;
+    for i in 0..points.len() - 1 {
+        let seg = points[i].distance(points[i + 1]);
+        if seg <= 1e-12 {
+            continue;
+        }
+        if left < seg {
+            if seg - left < 1e-6 && i + 2 < points.len() {
+                *points = points[i + 1..].to_vec();
+            } else {
+                let new_start = points[i].lerp(points[i + 1], left / seg);
+                let mut out = Vec::with_capacity(points.len() - i);
+                out.push(new_start);
+                out.extend_from_slice(&points[i + 1..]);
+                *points = out;
+            }
+            return distance;
+        }
+        left -= seg;
+    }
+    0.
+}
+
+/// Pull the end of an open polyline inward by `distance` metres along the polyline itself.
+fn trim_polyline_end(points: &mut Vec<DVec2>, distance: f64) -> f64 {
+    points.reverse();
+    let trimmed = trim_polyline_start(points, distance);
+    points.reverse();
+    trimmed
 }
 
 /// How far, metres, a mirror line's ends and a boundary's ends may be apart and still be the
@@ -1010,7 +1299,25 @@ pub fn prepare(
         selected_id = Some(id);
     }
     template.version = 2;
-    let garment = template.compile()?;
+    let garment = match template.compile() {
+        Ok(garment) => garment,
+        Err(err) => {
+            for panel in &template.panels[source.panels.len()..] {
+                if let Err(e) = panel.cutting.validate() {
+                    return Err(format!("{}: {e}", panel.name));
+                }
+                if let Some(polygon) = &panel.polygon
+                    && let Some(f) = template.fabrics.iter().find(|f| f.id == panel.fabric)
+                {
+                    let material = f.properties.bind(panel.grain_degrees);
+                    if let Err(e) = polygon.build(&material) {
+                        return Err(format!("{}: {e}", panel.name));
+                    }
+                }
+            }
+            return Err(err);
+        }
+    };
     Ok(Edit {
         template,
         garment,

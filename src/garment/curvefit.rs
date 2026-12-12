@@ -28,6 +28,17 @@ fn bezier_d2(c: &[DVec2; 4], t: f64) -> DVec2 {
 /// on its end point (a sharp end). Returns the control points and the largest distance from a
 /// sample to the curve.
 pub fn fit_cubic(samples: &[DVec2], start_dir: DVec2, end_dir: DVec2) -> ([DVec2; 4], f64) {
+    let (curve, error, _) = fit_cubic_with_worst(samples, start_dir, end_dir);
+    (curve, error)
+}
+
+/// Like [`fit_cubic`], and also returns the interior sample index (`1..samples.len()-1` when
+/// `samples.len() >= 3`) with the largest distance to the fitted curve.
+pub fn fit_cubic_with_worst(
+    samples: &[DVec2],
+    start_dir: DVec2,
+    end_dir: DVec2,
+) -> ([DVec2; 4], f64, usize) {
     let (p0, p3) = (samples[0], *samples.last().unwrap());
     let chord = p0.distance(p3).max(1e-12);
     let t1 = start_dir.normalize_or_zero();
@@ -126,12 +137,17 @@ pub fn fit_cubic(samples: &[DVec2], start_dir: DVec2, end_dir: DVec2) -> ([DVec2
             break;
         }
     }
-    let error = samples
-        .iter()
-        .zip(&u)
-        .map(|(q, &t)| q.distance(bezier(&curve, t)))
-        .fold(0., f64::max);
-    (curve, error)
+    let (mut error, mut worst) = (0., samples.len() / 2);
+    for (i, (q, &t)) in samples.iter().zip(&u).enumerate() {
+        let d = q.distance(bezier(&curve, t));
+        if d > error {
+            error = d;
+            if i > 0 && i + 1 < samples.len() {
+                worst = i;
+            }
+        }
+    }
+    (curve, error, worst)
 }
 
 /// A span of the reduced outline: the original outline between two kept points.
