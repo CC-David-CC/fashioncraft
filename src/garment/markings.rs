@@ -5,13 +5,12 @@
 //! changing one must not reset the drape. The cutting contour they describe is a
 //! separate contour from the sewing contour, so cutting and sewing stay distinct.
 //!
-//! Behaviour follows publicly documented CLO / Marvelous Designer workflows: a
-//! seam allowance is a per-boundary outward offset in millimetres; a notch is a
-//! marker at a stable position on a named boundary. A slit keeps its center at
-//! least 1 mm from either end; a V keeps its whole footprint (center +/- half its
-//! length) that far inside, so it cannot cross a corner. The notch marker is a
-//! **sewing-line guide**: it starts on the sampled sewing boundary and points
-//! outward by `length_m`. The cutting contour
+//! Model conventions: a seam allowance is a per-boundary outward offset in
+//! millimetres; a notch is a marker at a stable position on a named boundary. A
+//! slit keeps its center at least 1 mm from either end; a V keeps its whole
+//! footprint (center +/- half its length) that far inside, so it cannot cross a
+//! corner. The notch marker is a **sewing-line guide**: it starts on the sampled
+//! sewing boundary and points outward by `length_m`. The cutting contour
 //! is drawn separately and carries no notch marks, so a non-zero allowance leaves
 //! a gap between the marker tip and the cut edge. Duplicating a notch onto the
 //! cut line needs its own contract and tests (allowance smaller/larger than the

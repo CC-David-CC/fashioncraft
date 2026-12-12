@@ -2,7 +2,7 @@
 
 ClothCraft is **free, open-source software**. The standalone editor and the
 garment simulation do not require a login, AI subscription or payment. This
-is an experimental development build, not a production-ready CLO replacement.
+is an experimental development build, not a drop-in replacement for commercial garment software.
 
 ## Cross-platform development artifacts
 

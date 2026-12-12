@@ -22,7 +22,7 @@ Attribution does not imply that the contributor reviewed this integration.
 
 The relevant upstream changes are `78f0f93`, `83ee45f`, `16f6fc4`, `db46440`,
 `5913e6f`, `40a6bed` and `b2cb17f`; only selected source/tests/workflows and the
-authoring guide are taken. The Newton block solver, CLO binary-derived research
+authoring guide are taken. The Newton block solver, binary-derived research
 catalogues and macOS app-bundle script are **not included**. The current physics
 and public-manual research policy are unchanged.
 

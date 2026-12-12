@@ -1,6 +1,6 @@
 # Essential tools for a usable garment editor
 
-Research and source-code audit: **15 October 2026**. Scope: the everyday authoring workflow of Marvelous Designer / CLO, compared with ClothCraft's current working tree. This is a product recommendation, not a claim of feature parity, native UI acceptance or newly implemented tools. No GPU work was performed.
+Research and source-code audit: **15 October 2026**. Scope: everyday 3D garment authoring workflows, compared with ClothCraft's current working tree. This is a product recommendation, not a claim of feature parity, native UI acceptance or newly implemented tools. No GPU work was performed.
 
 ## What “usable” should mean
 
@@ -30,7 +30,7 @@ The priority order below is our engineering judgment. Public manuals establish t
 | Fabric and grain | Assign shared fabric, density, directional stretch/bending, visible editable grain per piece | Fabric presets/properties exist; grain affects the model but lacks a dedicated visual editing workflow | Grain arrow and numeric angle with coherent cache rebuilding; separate physical properties from appearance |
 | Reuse and exchange | Small starter blocks, avatar import with unit preview, static garment export with predictable scale/groups/UVs | T-shirt/dress examples, CLI OBJ avatar input, static OBJ and SVG preview output; web generator links only | In-app avatar import and a small documented block library, then the static OBJ+MTL/GLB contracts. External mesh import does not reconstruct editable patterns |
 
-Primary behavior references for drawing and modification: [curve-point editing][curve], [internal offsets][offset], [Cut / Cut & Sew][cut], [linked editing][linked]. For assembly and draping: [CLO 3D sewing][sew], [arrangement][arrange], [pins][pins], [Freeze][freeze]. Measurements and diagnostics: [2D measurements][measure], [fit maps][fit].
+Primary workflow areas reviewed for drawing and modification: curve-point editing, internal offsets, Cut / Cut & Sew, and linked editing. For assembly and draping: 3D sewing, body arrangement, pins, and Freeze. Measurements and diagnostics: 2D measurements and fit maps (see [manual-study.md](manual-study.md)).
 
 ## The next implementation slices
 
@@ -50,16 +50,16 @@ Keep existing roadmap IDs. The additional IDs below are proposed work, not compl
 
 This order groups user-visible deliveries; it is not a dependency graph or calendar. Pin target semantics must be designed before using pins as the implementation of Freeze. Block/import work can be developed on CPU independently of GPU solver validation. Existing numeric editing should be polished, not reimplemented under new button names.
 
-**Why partial and multi-edge sewing come early:** a useful editor must tolerate patterns whose segment boundaries differ. A sleeve and its armhole should not need manual topology surgery just to establish correspondence. Internal paths already allow some pocket/ruffle cases; they do not replace editable seam ranges or ordered chains. The manuals expose these as distinct sewing interactions. [CLO 3D sewing][sew]
+**Why partial and multi-edge sewing come early:** a useful editor must tolerate patterns whose segment boundaries differ. A sleeve and its armhole should not need manual topology surgery just to establish correspondence. Internal paths already allow some pocket/ruffle cases; they do not replace editable seam ranges or ordered chains. Partial-range sewing, ordered chains and 3D boundary pairing are distinct sewing interactions.
 
 ## The next level after a simple top
 
-- **Darts, pleats, fold arrangement and slash/spread:** useful for fitted dresses, shaping and controlled fullness. Start with one explicit dart or fold operation. A drawn internal path alone is neither a sewn dart nor a physical crease. [Dart][dart], [segment darts][segment-dart]
+- **Darts, pleats, fold arrangement and slash/spread:** useful for fitted dresses, shaping and controlled fullness. Start with one explicit dart or fold operation. A drawn internal path alone is neither a sewn dart nor a physical crease; both internal darts and segment darts need explicit operations.
 - **Tacking, controlled layering, elastic bands and fastening:** important for collars, cuffs, gathered waists and jackets. They require distinct physical semantics and suitable regression scenes; toggles that merely change a color are not implementations.
 - **Reference image with scale calibration and tracing:** a useful CPU-first way to reproduce a lawful pattern source. Separate image tracing from vector import and from a parametric pattern generator. Record source/license for bundled patterns.
 - **Appearance and DCC finishing:** basic fabric color/texture, UV inspection, thickness as an explicit export option, and material assignment. Retopology, detailed topstitching, zippers/buttons, cinematic rendering and animation are later specializations for this first milestone.
 
-For actual sewing/manufacturing, promote **seam allowance, notches, grain/labels, physical-scale PDF/SVG and DXF** to release gates. Cutting and sewing contours must remain distinct; notch markers must have stable material positions. Test a printed 100 mm ruler and a curved piece with an allowance before claiming usable print output. Grading and size tables follow once single-size geometry and exchange are reliable. [CLO allowance properties][allowance], [CLO notches][notch], [existing interchange contracts](interoperability.md)
+For actual sewing/manufacturing, promote **seam allowance, notches, grain/labels, physical-scale PDF/SVG and DXF** to release gates. Cutting and sewing contours must remain distinct; notch markers must have stable material positions. Test a printed 100 mm ruler and a curved piece with an allowance before claiming usable print output. Grading and size tables follow once single-size geometry and exchange are reliable; see per-boundary allowance and notch requirements in [manual-study.md](manual-study.md) and the [existing interchange contracts](interoperability.md).
 
 ## UI organization without another wall of buttons
 
@@ -77,7 +77,7 @@ Use separate states with explicit meanings:
 | Frozen | Current pose held; remains a contact obstacle |
 | Deactivated | Excluded from simulation/contact under an explicit policy, while the editable piece remains in the document |
 
-The Freeze/Deactivate distinction is documented in Marvelous; the rest of this table is our proposed application contract. [Freeze/Unfreeze][freeze] Hiding a piece must never secretly turn off collisions. Unsupported backend capabilities need an explanation rather than a silent approximation.
+Separating Freeze (held pose that still collides) from Deactivate (excluded from simulation and contact) is a standard garment-simulation distinction; the rest of this table is our proposed application contract. Hiding a piece must never secretly turn off collisions. Unsupported backend capabilities need an explanation rather than a silent approximation.
 
 ## Code audit and boundaries
 
@@ -86,26 +86,10 @@ The Freeze/Deactivate distinction is documented in Marvelous; the rest of this t
 - `src/garment/template.rs`: `grain_degrees` and `pin_points` exist. Current material pins must coincide with rest mesh vertices and compile to arrangement targets. Live pins on an already draped surface need an explicit target/attachment design, not just another checkbox.
 - `src/atelier/board.rs`, `edges_3d.rs`, `authoring_ui.rs`, `drafting_ui.rs`: current selection/drawing/sewing adapters; preserve shared semantic IDs.
 - `src/atelier.rs`, `workspace.rs`, `fitting.rs`: current export/reopening paths; do not confuse export with a complete document lifecycle.
-- `src/render.rs`: the current strain visualization is not a calibrated fit or pressure estimator. Physical measurements need definitions, units and material evidence. [CLO distinguishes these map types][fit]
+- `src/render.rs`: the current strain visualization is not a calibrated fit or pressure estimator. Physical measurements need definitions, units and material evidence, keeping strain, stress/tension and fit/pressure maps distinct.
 
 All new source and UI text stays English. Keep source curves/material coordinates authoritative and rebuild derived caches coherently. No solver change is required merely to add rulers, file dialogs or visibility controls. Pins, freeze, crease constraints and layer/contact behavior do require physical capability checks; solver independence is not permission to fake those operations.
 
 ## Evidence record
 
-The linked official articles were consulted on 15 October 2026, through their accessible page text/search results; videos were not treated as watched. The [official CLO introductory guide][guide] provides an older toolbar taxonomy (2021); it is not evidence of the exact current UI. Current help articles supplied the specific behaviors above. Sources are paraphrased, no proprietary assets/code are incorporated, and priorities/acceptance fixtures are independently proposed.
-
-[curve]: https://support.marvelousdesigner.com/hc/en-us/articles/47358435895065-Edit-Curve-Point
-[offset]: https://support.marvelousdesigner.com/hc/en-us/articles/47358442871705-Offset-as-Internal-Line
-[cut]: https://support.marvelousdesigner.com/hc/en-us/articles/47358433146393-Cut-Cut-Sew
-[linked]: https://support.marvelousdesigner.com/hc/en-us/articles/47358366174233-Linked-Editing
-[sew]: https://support.clo3d.com/hc/en-us/articles/360007863993-3D-Sewing
-[arrange]: https://support.marvelousdesigner.com/hc/en-us/articles/47358262924185-Arrange-Pattern-with-Arrangement-Points-Flip-Wrap-Direction
-[pins]: https://support.marvelousdesigner.com/hc/en-us/articles/47358146159769-Pins
-[freeze]: https://support.marvelousdesigner.com/hc/en-us/articles/47358315135897-Freeze-Unfreeze
-[measure]: https://support.marvelousdesigner.com/hc/en-us/articles/47358141416985-Show-2D-Measurements-ver-2025-0
-[fit]: https://support.clo3d.com/hc/en-us/articles/360000436368-Garment-Fit-Maps
-[dart]: https://support.marvelousdesigner.com/hc/en-us/articles/47358304858265-Dart
-[segment-dart]: https://support.marvelousdesigner.com/hc/en-us/articles/47358357640345-Segment-Darts
-[allowance]: https://support.clo3d.com/hc/en-us/articles/115013370408-Edit-Seam-Allowance-Properties
-[notch]: https://support.clo3d.com/hc/en-us/articles/115015735467-Notch
-[guide]: https://support.clo3d.com/hc/en-us/article_attachments/48293801440281
+Public garment-authoring documentation covering these workflow categories (curve editing, internal offsets, cutting, linked symmetry, 3D sewing, arrangement, pins, freeze/deactivate, 2D measurements, fit maps, darts, seam allowances and notches) was consulted on 15 October 2026; videos were not treated as watched. The specific source list is kept privately by the owner; see [manual-study.md](manual-study.md) for the category summary. Sources are paraphrased by function, no proprietary assets/code are incorporated, and priorities/acceptance fixtures are independently proposed.
