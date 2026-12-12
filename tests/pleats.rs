@@ -76,8 +76,9 @@ fn pleats_add_grouped_folded_lines_and_tacks_in_one_edit() {
         assert!(tack.a.uv.y > 0. && tack.a.uv.y < 0.01);
     }
     t.clone().compile().unwrap();
-    // A second set gets its own names and group.
-    let again = authoring::apply(t, pleats(&id, &edge, 1, 0.01, PleatKind::Box)).unwrap();
+    // A second set gets its own names and group (depth 15 mm puts creases at 0.27/0.285/0.315/0.33,
+    // clear of the first set's middle knife pleat at 0.29/0.31).
+    let again = authoring::apply(t, pleats(&id, &edge, 1, 0.015, PleatKind::Box)).unwrap();
     let more = &again.template.panels[0].polygon.as_ref().unwrap().lines;
     assert_eq!(more.len(), 10);
     assert!(more[6..].iter().all(|l| l.group.as_ref() != Some(&group)));
@@ -203,4 +204,41 @@ fn pleat_sewing_tacks_untacked_pleats_like_the_pleats_tool_does() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn box_and_inverted_box_add_pleats_keep_central_gap_twice_lateral_and_consume_four_depths() {
+    let (base, id, edge) = panel();
+    let depth = 0.02;
+    for kind in [PleatKind::Box, PleatKind::InvertedBox] {
+        let t = authoring::apply(&base, pleats(&id, &edge, 2, depth, kind))
+            .unwrap()
+            .template;
+        let lines = &t.panels[0].polygon.as_ref().unwrap().lines;
+        assert_eq!(lines.len(), 8, "{kind:?}");
+        assert_eq!(t.tacks.len(), 2, "{kind:?}");
+        for k in 0..2 {
+            let xs: Vec<f64> = lines[4 * k..4 * (k + 1)]
+                .iter()
+                .map(|l| l.points[0].x)
+                .collect();
+            let left_gap = xs[1] - xs[0];
+            let center_gap = xs[2] - xs[1];
+            let right_gap = xs[3] - xs[2];
+            assert!(
+                (center_gap - 2. * left_gap).abs() < 1e-9,
+                "{kind:?} pleat {k}: center {center_gap} != 2 * left {left_gap}"
+            );
+            assert!(
+                (center_gap - 2. * right_gap).abs() < 1e-9,
+                "{kind:?} pleat {k}: center {center_gap} != 2 * right {right_gap}"
+            );
+            let consumption = t.tacks[k].b.uv.x - t.tacks[k].a.uv.x;
+            assert!(
+                (consumption - 4. * depth).abs() < 1e-9,
+                "{kind:?} pleat {k}: tack span {consumption} != {}",
+                4. * depth
+            );
+        }
+    }
 }
