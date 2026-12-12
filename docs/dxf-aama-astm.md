@@ -92,12 +92,16 @@ step.
   segments to the cut line, to 0.01 mm. Without a sew line, the cut line is the outline and
   there is no allowance.
 - Boundaries split at the turn points that lie on the sew line. Without any, the sew line is
-  split at its corners, where it turns more than 30°. A run of curve points becomes one cubic
-  when one fits within 0.1 mm and keeps its length within 0.02 mm, and its straight segments
-  otherwise.
+  split at its corners, where it turns more than 30°. A run of curve points between two turn
+  points is fitted as one cubic when one fits within 0.1 mm and keeps its length within
+  0.02 mm; otherwise it is split recursively at the sample of largest error into piecewise
+  cubics within the same tolerances, keeping the original turn points exact and falling back
+  to straight segments only at two-sample spans.
 - Notches written as points on layers 4 and 80–83, or as lines on layer 4. Each is followed
-  inward onto the sew line and placed on its boundary by length. Its depth is kept. A notch on
-  layer 4 with an opening is a V, otherwise a slit.
+  inward onto the sew line and placed on its boundary by length. Piecewise curve fitting avoids
+  placing interior splits inside a notch's end clearance (with a neighbouring-boundary fallback
+  at non-turn splits), so notches on long curves stay at their file position. Its depth is
+  kept. A notch on layer 4 with an opening is a V, otherwise a slit.
 - The grain line (7), as an axis in [0°, 180°), to 0.01°.
 - Internal lines (8) inside the piece, internal cutouts (11, with their own allowance when a sew
   line on 14 goes round them).
@@ -114,18 +118,34 @@ step.
 - The file may be UTF-8 or Windows-1252, and `\U+XXXX` escapes are decoded.
 
 **Converted with a note:**
+- Open internal lines whose endpoints fall on the outline or a cutout rim (within 0.15 mm) are
+  pulled inward along the line by 1 mm (10 % of their length for lines shorter than 10 mm), and
+  the amount shortened is noted on the piece. **Limitation:** compiled panels require internal
+  lines to stay strictly inside the fabric, so lines that touch an outline or cutout rim are
+  shortened by 1 mm rather than remaining flush with it.
+- Internal lines that still touch or cross the outline, a cutout, another internal line or
+  themselves (or exceed the 64-line limit) are left out with a note naming the line. Invalid
+  cutouts are left out with a note.
+- A piece whose own outline is self-intersecting or degenerate is rejected in the review with
+  the exact geometric reason, matching `compile` so an approved piece does not fail on add.
 - T, castle, check and U notches come in as slits.
 - Internal lines with more than 64 points are simplified, and the deviation is shown.
 - A cut line that is not an even offset of the sew line (turned-back or squared corners) is
   reported with its largest gap.
 - An allowance over 100 mm is left out.
-- A notch too close to a boundary's end is left out.
+- A notch that fails validation is left out with the exact validation reason.
 - A notch without a depth gets 5 mm.
 
-**Grading:** a graded garment is written in its base size, with grade rule numbers (`# n`) on
-its points (layer 5, notches on layer 4), a grade reference line on layer 5 and the rule table
-in a `.rul` file beside the DXF. A `.rul` beside a DXF being imported is read with it. What is
-written and why: [grading](grading.md).
+**Grading:** a graded garment is written in its base size, with each grade rule number (`# n`)
+written on the layer of the point it grades (14 sew line and cutout sew lines, 1 cut line or
+outline without allowance, 11 cutouts, 8 internal lines, 4 notches), a horizontal grade
+reference line on layer 5, and the rule table in a `.rul` file beside the DXF (table name
+capped at 40 characters on export and trimmed to 40 with a note on import). The reader accepts
+`# n` (including negative rule numbers such as `# -1`) on layers 1–5, 8, 11, 13, 14 and 80–83,
+including legacy layer-5 exports; grade rule numbers are never stored as cutting notes or
+written to layer 15. Writing each rule number on its point's layer was verified with a private
+interoperability test by opening a FashionCraft export in a commercial pattern CAD; no vendor
+files or code were copied. What is written and why: [grading](grading.md).
 
 **Stored in the new panels:** quantity, category, fold boundary, and the texts that are no key
 as cutting notes (at most 16, of 200 characters each).
@@ -137,8 +157,9 @@ as cutting notes (at most 16, of 200 characters each).
 - Grade reference lines (5), stripe and plaid lines (9, 10) and quality validation curves
   (84–87).
 - Drill holes (13).
-- Texts other than the keys above (`Rotation:`, `Flip:`, free annotation on 15, and so on). Grade
-  rule numbers and point marks (texts on layers 2–5, 13 and 80–83) are counted in one line.
+- Texts other than the keys above (`Rotation:`, `Flip:`, free annotation on 15, and so on).
+  Non-rule point marks on layers 2–5, 13 and 80–83 are counted in one line (`# n` grade rule
+  numbers on layers 1–5, 8, 11, 13, 14 and 80–83 are imported as grade points).
 - SPLINE, ELLIPSE, HATCH and other entities; entities on layers that are not numbered; entities
   outside a block; arrays of insertions.
 - A block inserted more than once is imported once.
@@ -180,6 +201,9 @@ The samples are in `tests/fixtures/dxf-aama/`:
 - `handmade-layer15-aama.dxf`, written by hand the same way: every piece text (`Piece Name:`,
   `Quantity:`, `Category:` and a free note) on the annotation layer 15, with a mirror line and
   a drill hole.
+- `handmade-cad-grading.dxf` and `handmade-cad-grading.rul`, written by hand from the public
+  descriptions: grade rule numbers `# n` (including `# -1`) on point layers 1, 8, 11 and 14,
+  and repeated rules on layers 1 and 14 without seam allowance.
 
 No sample comes from Marvelous Designer or CLO.
 

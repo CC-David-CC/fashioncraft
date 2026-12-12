@@ -117,15 +117,19 @@ by `i18n`).
 The DXF holds the pieces in the base size, as before, with:
 
 - `Sample Size:` the base size's name and `Grade Rule Table:` the table's name (the file's
-  stem in capitals) in the Style System Text, and `Size:` the base size in each piece.
-- A grade rule number, a TEXT `# n`, on every point that carries a rule, at the point:
-  - every grade point of the sew line, and the corresponding corners of the cut line;
-  - every other point of a written line (sew line, cut line, cutouts and their sew lines,
-    internal lines) whose growth differs by more than 0.005 mm from what a reader gives a
-    point without a rule: the proportional blend of the tagged points before and after it
-    along the line, or no growth on a line with none. That covers proportional points next to
-    curve rules, curve points, cutouts and internal lines (which follow the outline);
-  - every notch with a notch rule, on layer 4 at the notch.
+  stem or garment name in capitals, capped at 40 characters) in the Style System Text, and
+  `Size:` the base size in each piece.
+- A grade rule number, a TEXT `# n`, on every point that carries a rule, placed at the point
+  on the point's own layer:
+  - layer 14 for every grade point of the sew line (or layer 1 when there is no separate sew
+    line), and layer 1 for the corresponding corners of the cut line;
+  - every other point of a written line whose growth differs by more than 0.005 mm from what a
+    reader gives a point without a rule (the proportional blend of the tagged points before
+    and after it along the line, or no growth on a line with none): layer 14 for sew lines and
+    cutout sew lines, layer 1 for the cut line, layer 11 for cutouts, and layer 8 for internal
+    lines. That covers proportional points next to curve rules, curve points, cutouts and
+    internal lines (which follow the outline);
+  - layer 4 for every notch with a notch rule, at the notch.
 - A grade reference line on layer 5: horizontal, through the middle of the piece, along +X.
   Rules are given along it.
 
@@ -157,8 +161,13 @@ in size-list order, four pairs to a line; millimetres with 2 decimals (metric) o
   breaks; `RULE: DELTA <integer>` (only DELTA rules); `END` or the end of the file.
 - A rule whose sample growth is not zero is measured from the sample instead (noted).
 - `NUMBER OF SIZES` that disagrees with the size list is noted; the list is used.
-- A `# n` (or `#n`, or `# n, m`: the first number) on layers 1–5, 13 or 80–83 is a grade
-  rule number; on layer 4 or 80–83 it grades a notch.
+- A `# n` (or `#n`, or `# n, m`: the first number, including negative integers such as `# -1`)
+  on layers 1–5, 8, 11, 13, 14 or 80–83 is a grade rule number, stored with its layer and never
+  kept as a cutting note or written to layer 15; on layer 4 or 80–83 it grades a notch.
+- If a point without seam allowance repeats the same `# n` on layers 1 and 14, it is attached
+  without conflict.
+- A `GRADE RULE TABLE` name longer than 40 characters is trimmed to 40 characters with a note
+  on import so it always fits FashionCraft's size-group name limit.
 - The first line on layer 5 is the grade reference line: rules are turned from its direction
   into the drawing's. Without one, rules follow the drawing's X axis.
 
@@ -174,9 +183,14 @@ base is reused, else a group is added.
 
 ### Choices where the public description is silent or ambiguous
 
-- **Layer of the rule numbers.** The description says both that the number sits "on the layer
-  of the point element" and that it is found "on layer 5 or layer 4 for notches". FashionCraft
-  writes layer 5 (4 for notches) and reads any of 1–5, 13 and 80–83.
+- **Layer of the rule numbers.** The public description says both that the number sits "on the
+  layer of the point element" and that it is found "on layer 5 or layer 4 for notches".
+  FashionCraft writes each `# n` on the layer of the point it grades (14 for sew and cutout
+  sew lines, 1 for the cut line or outline without allowance, 11 for cutouts, 8 for internal
+  lines, 4 for notches) while keeping the horizontal grade reference line on layer 5, and
+  reads any of 1–5, 8, 11, 13, 14 and 80–83 so legacy layer-5 exports still import cleanly.
+  Verified with a private interoperability test by opening a FashionCraft export in a
+  commercial pattern CAD; no vendor files or code were copied.
 - **Interpolation of points without a rule.** Described as proportional to the neighbouring
   grade points, without saying how. FashionCraft assumes linear by length along the line, and
   writes a rule for every point where that would be off by more than 0.005 mm, so a reader that
