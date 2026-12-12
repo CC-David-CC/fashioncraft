@@ -51,6 +51,19 @@ pub fn size_word(name: &str) -> String {
     if word.is_empty() { "?".into() } else { word }
 }
 
+/// Rule table name for export: 7-bit ASCII uppercase word, capped at [`super::MAX_NAME_LEN`]
+/// (40) characters so FashionCraft can always re-import its own `.rul` file.
+pub fn table_name(raw: &str) -> String {
+    let word = size_word(&raw.to_uppercase());
+    let capped: String = word.chars().take(super::MAX_NAME_LEN).collect();
+    let trimmed = capped.trim_end_matches(['-', '_']);
+    if trimmed.is_empty() || trimmed == "?" {
+        "RULES".into()
+    } else {
+        trimmed.into()
+    }
+}
+
 fn number(value: f64, units: Units) -> String {
     let (scale, decimals) = match units {
         Units::Millimetres => (0.001, 2),

@@ -312,19 +312,24 @@ pub fn export(
             }
         }
         let mut points = vec![];
-        let mut add = |marks: &[Mark], tags: &[bool], numbering: &mut Numbering| {
+        let mut add = |marks: &[Mark], tags: &[bool], layer: u32, numbering: &mut Numbering| {
             for (m, tag) in marks.iter().zip(tags) {
                 if *tag {
                     points.push(GradePoint {
                         at: m.at,
                         rule: numbering.id(&m.growth),
-                        notch: false,
+                        layer,
                     });
                 }
             }
         };
+        let sew_layer = if piece.sew.is_some() {
+            dxf_aama::layer::SEW
+        } else {
+            dxf_aama::layer::BOUNDARY
+        };
         let sew_tags = tag_line(&sew, true);
-        add(&sew, &sew_tags, &mut numbering);
+        add(&sew, &sew_tags, sew_layer, &mut numbering);
         // The cut line, when it is apart from the sew line: corners by their order in each
         // size, other points with the growth of the nearest sew-line point.
         if piece.sew.is_some() {
@@ -367,7 +372,7 @@ pub fn export(
                 })
                 .collect();
             let tags = tag_line(&cut, true);
-            add(&cut, &tags, &mut numbering);
+            add(&cut, &tags, dxf_aama::layer::BOUNDARY, &mut numbering);
         }
         // Cutouts: every corner, by its order.
         for (h, ring) in piece.cutouts.iter().enumerate() {
@@ -390,7 +395,7 @@ pub fn export(
                 })
                 .collect();
             let tags = tag_line(&marks, true);
-            add(&marks, &tags, &mut numbering);
+            add(&marks, &tags, dxf_aama::layer::CUTOUTS, &mut numbering);
         }
         // Internal lines and cutout sew lines follow the outline's field.
         let follow = |x: DVec2| -> Vec<DVec2> {
@@ -407,7 +412,7 @@ pub fn export(
                 })
                 .collect();
             let tags = tag_line(&marks, true);
-            add(&marks, &tags, &mut numbering);
+            add(&marks, &tags, dxf_aama::layer::SEW, &mut numbering);
         }
         for line in &piece.internal {
             let marks: Vec<Mark> = line
@@ -420,7 +425,7 @@ pub fn export(
                 })
                 .collect();
             let tags = tag_line(&marks, line.closed);
-            add(&marks, &tags, &mut numbering);
+            add(&marks, &tags, dxf_aama::layer::INTERNAL, &mut numbering);
         }
         // Notches that do not keep their share of the boundary.
         let rules = grading.panels.get(&panel.id);
@@ -436,7 +441,7 @@ pub fn export(
                     points.push(GradePoint {
                         at: mark.base,
                         rule: numbering.id(&growth),
-                        notch: true,
+                        layer: dxf_aama::layer::NOTCHES,
                     });
                 }
                 k += 1;
@@ -455,7 +460,7 @@ pub fn export(
     }
     let (date, time) = dxf_aama::template::now_utc();
     let table = RuleTable {
-        name: dxf_aama::template::file_stem(&template.name).to_uppercase(),
+        name: rul::table_name(&dxf_aama::template::file_stem(&template.name)),
         units,
         sizes: sizes.iter().map(|s| rul::size_word(&s.name)).collect(),
         sample: rul::size_word(group.base_name()),
@@ -516,14 +521,43 @@ pub fn attach(
         .iter()
         .position(|s| s == &table.sample)
         .ok_or("The sample size is not in the size list")?;
+    let group_title = |fallback: &str, notes: &mut Vec<String>| -> String {
+        let cleaned: String = table
+            .name
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() {
+            return fallback.to_string();
+        }
+        if trimmed.chars().count() > super::MAX_NAME_LEN {
+            let short: String = trimmed
+                .chars()
+                .take(super::MAX_NAME_LEN)
+                .collect::<String>()
+                .trim()
+                .to_string();
+            let short = if short.is_empty() {
+                fallback.to_string()
+            } else {
+                short
+            };
+            notes.push(format!(
+                "Rule table name '{}' was shortened to {} characters ('{}')",
+                trimmed,
+                super::MAX_NAME_LEN,
+                short
+            ));
+            short
+        } else {
+            trimmed.to_string()
+        }
+    };
     let mut grading = match template.grading.take() {
         Some(g) => g,
         None => {
-            let title = if table.name.trim().is_empty() {
-                "Sizes".to_string()
-            } else {
-                table.name.clone()
-            };
+            let title = group_title("Sizes", &mut notes);
             let sizes: Vec<&str> = names.iter().map(String::as_str).collect();
             Grading::new(&title, &sizes, sample)?
         }
@@ -540,12 +574,8 @@ pub fn attach(
         Some(g) => g.id.clone(),
         None => {
             let sizes: Vec<&str> = names.iter().map(String::as_str).collect();
-            let title = if table.name.trim().is_empty() {
-                "Imported sizes"
-            } else {
-                table.name.as_str()
-            };
-            grading.add_group(title, &sizes, sample)?
+            let title = group_title("Imported sizes", &mut notes);
+            grading.add_group(&title, &sizes, sample)?
         }
     };
     let group = grading.group(&group_id).expect("just made").clone();
@@ -601,15 +631,32 @@ pub fn attach(
         let mut unused = 0;
         for gp in &piece.grade_points {
             let at = to_material(gp.at);
-            if gp.notch {
+            if gp.is_notch() {
                 notch_points.push((at, gp.rule));
                 continue;
             }
             let Some(growth) = growths(gp.rule, &mut missing) else {
                 continue;
             };
+            // Internal lines (8) and cutouts (11) follow the outline via MVC; their own
+            // rule numbers are not needed and must not overwrite an outline corner rule.
+            if matches!(
+                gp.layer,
+                dxf_aama::layer::INTERNAL | dxf_aama::layer::CUTOUTS
+            ) {
+                unused += 1;
+                continue;
+            }
+            // When the piece has a separate sew line (14), layer-1 rules belong to the cut
+            // line and stay in `on_cut` so they never collide with sew-line rules.
+            if piece.sew.is_some() && gp.layer == dxf_aama::layer::BOUNDARY {
+                on_cut.push((at, growth));
+                continue;
+            }
             if let Some(i) = (0..n).find(|i| poly.points[*i].distance(at) <= MATCH_M) {
-                corners.insert(i, growth);
+                // Keep one entry without conflict if the same corner repeats its rule on
+                // both layer 1 and layer 14 (no seam allowance).
+                corners.entry(i).or_insert(growth);
                 continue;
             }
             let on_edge = (0..n)
@@ -622,7 +669,10 @@ pub fn attach(
             match on_edge {
                 Some((i, _)) if poly.curves.contains_key(&poly.edges[i]) => {
                     let t = parameter(controls(&poly, i), at);
-                    on_curves.entry(i).or_default().push((t, at, growth));
+                    let list = on_curves.entry(i).or_default();
+                    if !list.iter().any(|(_, prev, _)| prev.distance(at) <= 1e-6) {
+                        list.push((t, at, growth));
+                    }
                 }
                 Some(_) => unused += 1,
                 None if piece.sew.is_some()

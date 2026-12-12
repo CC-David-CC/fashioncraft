@@ -411,8 +411,9 @@ fn shape(entity: &Entity<'_>, error: f64) -> Result<Shape, String> {
             }
             let mut closed = flags & 1 != 0;
             let mut points = bulged(&vertices, closed, error)?;
-            // A path drawn back to its start is closed, whatever its flag says.
-            if !closed && points.len() > 3 && points[0].distance(*points.last().unwrap()) <= error {
+            // A path drawn back to its start is closed, whatever its flag says; a closed
+            // polyline that also repeats its first vertex at the end drops the duplicate.
+            if points.len() > 3 && points[0].distance(*points.last().unwrap()) <= error {
                 points.pop();
                 closed = true;
             }
@@ -575,10 +576,10 @@ fn collect(
             }
             continue;
         }
-        // A grade rule number: `# n` on the point it grades (layer 5, or 4 for a notch; some
-        // systems put it on the point's own layer).
+        // A grade rule number: `# n` on the point it grades (point's own layer 1, 4, 8, 11,
+        // 14, 80–83, or legacy layer 5 / 2 / 3 / 13). Never treated as a cutting note.
         if matches!(entity.kind, "TEXT" | "MTEXT")
-            && let Some(n @ (1..=5 | 13 | 80..=83)) = layer_no
+            && let Some(n @ (1..=5 | 8 | 11 | 13 | 14 | 80..=83)) = layer_no
             && let Some(rule) = text_of(entity)
                 .as_deref()
                 .and_then(super::GradePoint::parse)
@@ -588,11 +589,7 @@ fn collect(
                 Ok(if flip { DVec2::new(-p.x, p.y) } else { p })
             });
             match at {
-                Ok(at) => raw.grades.push(super::GradePoint {
-                    at,
-                    rule,
-                    notch: matches!(n, layer::NOTCHES | 80..=83),
-                }),
+                Ok(at) => raw.grades.push(super::GradePoint { at, rule, layer: n }),
                 Err(reason) => issues.add(&piece, &layer_name, entity.kind, reason),
             }
             continue;

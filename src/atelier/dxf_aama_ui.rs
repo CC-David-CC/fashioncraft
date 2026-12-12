@@ -205,7 +205,7 @@ impl ExportUi {
         )?;
         let rules = rules.map(|mut r| {
             if !table.trim().is_empty() {
-                r.name = grading::rul::size_word(&table.to_uppercase());
+                r.name = grading::rul::table_name(table);
             }
             r
         });

@@ -222,17 +222,23 @@ pub struct Piece {
     pub grade_reference: Option<[DVec2; 2]>,
 }
 
-/// A grade rule number on a point: `# rule` written at `at` on layer 5, or on layer 4 for a
-/// notch. The rule's growths are in the rule table (`.RUL`) beside the file.
+/// A grade rule number on a point: `# rule` written at `at` on the point's own layer
+/// (1 cut, 14 sew, 11 cutout, 8 internal, 4 or 80–83 notch; legacy files may use 5).
+/// The rule's growths are in the rule table (`.RUL`) beside the file.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GradePoint {
     pub at: DVec2,
     pub rule: i64,
-    pub notch: bool,
+    pub layer: u32,
 }
 
 impl GradePoint {
+    /// Whether this grade rule sits on a notch layer (4 or ASTM 80–83).
+    pub fn is_notch(&self) -> bool {
+        matches!(self.layer, layer::NOTCHES | 80..=83)
+    }
     /// The rule number of a `# n` text (spaces optional, an alternate `n,m` keeps `n`).
+    /// Negative integers such as `# -1` are normal rule numbers.
     pub fn parse(text: &str) -> Option<i64> {
         let rest = text.trim().strip_prefix('#')?.trim();
         let first = rest.split(',').next()?.trim();

@@ -34,6 +34,8 @@ mod tests;
 pub const MAX_GROUPS: usize = 16;
 /// Most sizes in one group.
 pub const MAX_SIZES: usize = 64;
+/// Longest size group or size name, in characters.
+pub const MAX_NAME_LEN: usize = 40;
 /// Largest growth a rule may give one point in one size, metres.
 pub const MAX_DELTA_M: f64 = 1.0;
 /// Smallest and largest scale a graphic may take in a size.
@@ -290,7 +292,7 @@ fn open_unit(x: f64) -> bool {
 
 fn name_ok(name: &str) -> bool {
     let name = name.trim();
-    !name.is_empty() && name.chars().count() <= 40 && !name.chars().any(char::is_control)
+    !name.is_empty() && name.chars().count() <= MAX_NAME_LEN && !name.chars().any(char::is_control)
 }
 
 /// Value of a size for interpolation: the base is zero, a missing size `zero`.

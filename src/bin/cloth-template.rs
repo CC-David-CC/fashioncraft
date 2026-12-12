@@ -182,12 +182,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut table = table;
             let rul_path = output.with_extension("rul");
             if let Some(table) = &mut table {
-                table.name = grading::rul::size_word(
-                    &output
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_uppercase())
-                        .unwrap_or_default(),
-                );
+                let stem = output
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if !stem.trim().is_empty() {
+                    table.name = grading::rul::table_name(&stem);
+                }
             }
             let bytes = dxf_aama::write(
                 &pieces,

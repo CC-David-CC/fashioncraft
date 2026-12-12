@@ -314,11 +314,13 @@ pub fn write(pieces: &[Piece], options: &WriteOptions) -> Result<Vec<u8>, String
         layer::SEW,
         layer::ANNOTATION,
     ];
-    if pieces
-        .iter()
-        .any(|p| !p.grade_points.is_empty() || p.grade_reference.is_some())
-    {
+    if pieces.iter().any(|p| p.grade_reference.is_some()) {
         layers.push(layer::GRADE_REFERENCE);
+    }
+    for g in pieces.iter().flat_map(|p| &p.grade_points) {
+        if !layers.contains(&g.layer) {
+            layers.push(g.layer);
+        }
     }
     // Layers only some files use are declared only by them, so files without them stay as
     // they were.
@@ -430,18 +432,13 @@ pub fn write(pieces: &[Piece], options: &WriteOptions) -> Result<Vec<u8>, String
         for p in &piece.drill_holes {
             out.point(layer::DRILL_HOLES, shift(*p));
         }
-        // Grading: the reference line gives the rules' X axis; each `# n` sits on the point
-        // it grades, on layer 5, or on layer 4 for a notch.
+        // Grading: the reference line gives the rules' X axis (layer 5); each `# n` sits on
+        // the layer of the point it grades (1 cut, 14 sew, 11 cutout, 8 internal, 4 notch).
         if let Some([a, b]) = piece.grade_reference {
             out.line(layer::GRADE_REFERENCE, shift(a), shift(b));
         }
         for g in &piece.grade_points {
-            let layer = if g.notch {
-                layer::NOTCHES
-            } else {
-                layer::GRADE_REFERENCE
-            };
-            out.label(layer, shift(g.at), &format!("# {}", g.rule));
+            out.label(g.layer, shift(g.at), &format!("# {}", g.rule));
         }
         // The Piece System Text stacks downward from the middle of the piece; other texts
         // go on the annotation layer.
