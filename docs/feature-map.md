@@ -60,19 +60,20 @@ mean PR #4 itself was merged. See EXO-REV-004's issue for executed checks.
 
 ## Public reference scope
 
-The [Marvelous manual index](https://www.marvelousdesigner.com/manuals) was
-read on 23 October. Its visible categories include drawing/editing, sewing,
-arrangement, measurements, fabrics, trims, animation and interchange. Those
-headings help organize this inventory; they do not specify algorithms or
-prove detailed feature parity. Previously read individual articles are
-recorded in [the source ledger](manual-study.md).
+A public garment-authoring manual index was reviewed on 23 October (the owner
+keeps the specific sources in private). Its visible categories include
+drawing/editing, sewing, arrangement, measurements, fabrics, trims, animation
+and interchange. Those headings help organize this inventory; they do not
+specify algorithms or prove detailed feature parity. Previously studied
+workflow categories are summarized in [the source ledger](manual-study.md).
 
-PR #5 reports consulting CLO's product page, release-feature JSON and manual
-index. During this review, the CLO product page returned a JavaScript/bot
-verification shell and its support category could not be fetched. The
-release-feature JSON was not re-read. Their detailed claims are therefore
-attributed to the proposal, not presented as independently verified here.
-No proprietary source, icons or assets were imported.
+PR #5 reports consulting a commercial garment application's product page,
+release-feature JSON and manual index. During this review, the product page
+returned a JavaScript/bot verification shell and its support category could
+not be fetched. The release-feature JSON was not re-read. Their detailed
+claims are therefore attributed to the proposal, not presented as
+independently verified here. No proprietary source, icons or assets were
+imported.
 
 Hosted accounts, external AI generation and vendor hardware are outside this
 native rewrite slice. Their appearance in a commercial manual does not

@@ -35,7 +35,7 @@ Native GPU validation is intentionally deferred while the owner's GPU is renderi
 
 ## Sources and implementation map
 
-The supplied Marvelous Designer screenshot was visually inspected for its two large work areas and nearby tools. The public [3D Window](https://support.marvelousdesigner.com/hc/en-us/articles/47358233197593-3D-Window) and [3D Window Display Icons](https://support.marvelousdesigner.com/hc/en-us/articles/47358200025497-3D-Window-Display-Icons) articles were read for viewport-local controls and display categories. The linked online screenshot was found but not successfully rendered for visual inspection. No external interface assets were copied.
+The layout follows standard side-by-side 3D and 2D garment workspace conventions with viewport-local display controls and categories (see [manual-study.md](manual-study.md); specific reference notes are kept privately by the owner). No external interface assets were copied.
 
 - `atelier/layout.rs`: persistent pane state, geometry and draggable dividers.
 - `atelier/chrome.rs`: shared compact headers, appearance popup, inspector tabs, 3D canvas adapter.

@@ -181,7 +181,7 @@ The samples are in `tests/fixtures/dxf-aama/`:
   `Quantity:`, `Category:` and a free note) on the annotation layer 15, with a mirror line and
   a drill hole.
 
-No sample comes from Marvelous Designer or CLO.
+No sample comes from a commercial application.
 
 ### Checked in LibreCAD
 
@@ -200,8 +200,8 @@ T-shirt opened with:
 
 LibreCAD shows that the files are sound DXF with their blocks, layers and geometry where they
 belong. It knows nothing of apparel, so it says nothing about how a pattern CAD reads
-the notches, the piece texts or the units. **That still needs a pattern CAD:** Gerber, Lectra,
-Optitex or Audaces, which a workshop has. Valentina and Seamly2D write these files but do not
+the notches, the piece texts or the units. **That still needs a commercial pattern CAD**, which a
+workshop has. Valentina and Seamly2D write these files but do not
 open them.
 
 ### Checked in CADCraft
@@ -221,7 +221,7 @@ packaging, not this file.
 
 ## Where each rule comes from
 
-ASTM D6673 is a paid standard and was not consulted. Marvelous Designer and CLO files were not
+ASTM D6673 is a paid standard and was not consulted. Files from commercial garment applications were not
 read either. The rules come from these public descriptions:
 
 - **[DH]** S. Bakker, *ePattern ASTM Standard*, DH Patterns and Fit, 2011–12:
@@ -249,13 +249,13 @@ read either. The rules come from these public descriptions:
   2019): <https://store.astm.org/d6673-10.html>.
 - **[NIST]** NISTIR 5969, which places AAMA's format on the AutoCAD R11/R12 DXF:
   <https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nistir5969.pdf>.
-- **[ezdxf]** Its D6673 writer documentation (release 12, 7-bit ASCII text):
-  <https://ezdxf.readthedocs.io/en/stable/addons/gerber_D6673.html>. The discussion "every
+- **[ezdxf]** Its D6673 writer addon documentation (release 12, 7-bit ASCII text):
+  <https://ezdxf.readthedocs.io/en/stable/addons/>. The discussion "every
   block is a pattern piece", with a real file written in capitals:
   <https://github.com/mozman/ezdxf/discussions/789>.
 - **[forum]** A pattern maker's description of the texts (`Size:`, `Category:`,
   `METRIC (mm)` / `ENGLISH (inch)`, block names `piece_size`):
-  <https://discourse.mcneel.com/t/export-file-for-modaris-lectra-need-dxf-aama-or-astm/9708>.
+  <https://discourse.mcneel.com/t/9708>.
 - **[astm-parser]** An open-source reader's notes (`Piece Name:`, `Size:`, `Sample Size:`,
   `Style Name:`, `Units:`): <https://github.com/ksons/astm-parser/blob/main/docs/opf-spec.md>.
 - **[DXF]** Autodesk's DXF reference for the entity groups (POINT thickness and Z, INSERT scale
@@ -277,5 +277,5 @@ read either. The rules come from these public descriptions:
   no size key, and its graded nests use `Size Name:`. Both are read.
 - **`$INSUNITS` and `$MEASUREMENT`:** written only for general DXF viewers. No apparel source
   mentions them, and the `Units:` text wins when they disagree.
-- **Layer-19 text:** some Lectra/Modaris exports put text on layer 19. It is a vendor habit
+- **Layer-19 text:** some commercial pattern-CAD exports put text on layer 19. It is a vendor habit
   that the sources do not confirm, so it is neither written nor treated specially.

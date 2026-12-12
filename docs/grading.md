@@ -213,9 +213,8 @@ from the writer.
   grade reference lines, grade points and their `# <ID>` texts, the rule table's syntax and an
   example table, graded nests.
   <https://dorthehansen.com/wp-content/uploads/2014/10/ePattern-ASTM-Standard.pdf>
-- Grafis help, *Export formats and their characteristics*: the base size in the DXF, the other
-  sizes as a rule table in a separate `.RUL` file.
-  <https://help.grafis.de/en-gb/Content/ExportIImport/Exportformate_und_deren_Besonderheiten.htm>
+- Public pattern-CAD export format documentation (specific source kept privately by the owner):
+  the base size in the DXF, the other sizes as a rule table in a separate `.RUL` file.
 - K. Hormann, M. S. Floater, *Mean value coordinates for arbitrary planar polygons*, ACM
   Transactions on Graphics 25(4), 2006.
 

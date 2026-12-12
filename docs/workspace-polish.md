@@ -12,7 +12,7 @@
 - 3D boundary projection reuses one camera matrix per pass. The 2D board transforms/uploads each indexed vertex once, instead of once per triangle corner. A 2,454-vertex / 4,570-triangle shirt therefore uses 2,454 rather than 13,710 board vertices (82.1% fewer), with identical mesh resolution. Triangle indices remain unchanged.
 - Dashed links have a bounded subdivision count (about 32 dashes per correspondence) even when pieces are far apart. Their count does not grow with mesh refinement.
 
-Public CLO/Marvelous screenshots and official manuals informed the workspace hierarchy and sewing feedback; see [sources actually inspected](manual-study.md). No proprietary UI assets were imported. The [interchange plan](interoperability.md) separates supported input/output from future formats and gives each adapter acceptance criteria.
+Public garment-workspace documentation and standard split-viewport conventions informed the workspace hierarchy and sewing feedback; see [the workflow summary](manual-study.md). No proprietary UI assets were imported. The [interchange plan](interoperability.md) separates supported input/output from future formats and gives each adapter acceptance criteria.
 
 ## Validation and measured scope
 

@@ -91,6 +91,6 @@ Descriptions saying tests passed are contributor reports, not reproduced results
 
 ## Deliberate exclusions
 
-This backlog covers the inspected EXO feature families, not every button label or a guarantee of complete CLO parity. It does not import a community marketplace, proprietary brand assets, CLO SDK implementation, commercial reference garments, or unsupported opaque project formats. Animation/rigging, Alembic/USD/FBX and industrial grading dialects retain their broader [roadmap](../ROADMAP.md) prerequisites. A separate task should first define a supported, testable slice before claiming any of them.
+This backlog covers the inspected EXO feature families, not every button label or a guarantee of complete feature parity with commercial garment software. It does not import a community marketplace, proprietary brand assets, proprietary SDK implementations, commercial reference garments, or unsupported opaque project formats. Animation/rigging, Alembic/USD/FBX and industrial grading dialects retain their broader [roadmap](../ROADMAP.md) prerequisites. A separate task should first define a supported, testable slice before claiming any of them.
 
 The initial independent implementation under EXO-MFG-001 is a net rest-area/mass report, not cutting optimization, a manufacturing BOM, a persistent POM schema or a new cloth solver. Its final implementation status belongs to the task registry and its validation documentation.

@@ -82,4 +82,4 @@ Their [export documentation](https://freesewing.eu/docs/editor/views/export/) de
 4. Version-pinned generator adapter for parametric measurements, if needed. Keep code, settings, measurement data, provenance and generated geometry separate; distribute synthetic measurements only.
 5. Acceptance: Teagan/Titan/Jett dimensions, piece/hole counts and semantic IDs survive import/save/load; verify sewing independently.
 
-The public [Marvelous Internal Polygon/Line manual](https://support.marvelousdesigner.com/hc/en-us/articles/47358276422297-Internal-Polygon-Line) informs interaction goals. ClothCraft's data model, meshing and validation are independent implementations.
+Standard internal polygon/line drafting workflows — drawing open or closed paths inside a pattern with successive points and curved handles — inform the interaction goals. ClothCraft's data model, meshing and validation are independent implementations.

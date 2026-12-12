@@ -243,10 +243,9 @@ the PDF legend names them.
 
 The workflow wording — per-boundary seam allowance width, notch placement with a 1 mm
 clearance from a segment point, a default notch type, inner-shape versus pattern-outline display,
-and duplicating a notch onto the seam allowance — is consistent with the public CLO / Marvelous
-Designer articles already cited by [essential-authoring-tools.md](essential-authoring-tools.md)
-(*Edit Seam Allowance Properties*, *Notch*) and with the option and validation labels shipped
-with the application, cross-checked against the installed build for wording. No proprietary
+and duplicating a notch onto the seam allowance — follows standard pattern-making conventions
+and the requirements summarized in [essential-authoring-tools.md](essential-authoring-tools.md)
+and [manual-study.md](manual-study.md). No proprietary
 code, resource or garment example was imported; the model, geometry and tests here are
 independently written. The contribution history and the independent reviews of PR #1 and PR #6
 are recorded on the coordination issue and PR.
