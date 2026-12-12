@@ -14,11 +14,14 @@
 //! cargo run --release --example drape_divergence_probe -- bomber --seed 2 --amp 1e-6
 //! ```
 use fashioncraft::{
-    avatar::{MeshCollider, SurfaceMesh},
+    avatar::{MeshCollider, SurfaceMesh, diagnostics::check_vbd_initialization},
     avatar_look,
     avatar_maker::MacroTargets,
     fitting::FittingProject,
-    garment::{CompiledGarment, GarmentTemplate, arrangement::load_sidecar, presets::GarmentKind},
+    garment::{
+        CompiledGarment, GarmentTemplate, arrangement::load_sidecar, presets::GarmentKind,
+        sdf_arrange,
+    },
     garment_spec::{self, Body, GarmentSpec},
     vbd::{VbdSettings, VbdSolver},
 };
@@ -447,21 +450,38 @@ fn main() {
             let state = g.initial_state.clone();
             (t, g, avatar.0, state, 2.2)
         }
-        "bomber" | "hoodie" => {
-            let id = if case == "bomber" {
-                "bomber-cropped-leather"
-            } else {
-                "hoodie-raglan"
+        _ if case == "bomber" || case == "hoodie" || case.contains(':') => {
+            // `bench:ID` drapes a spec of the bench file, `json:SPEC` any spec, on the mannequin.
+            let spec = match case.split_once(':') {
+                Some(("bench", id)) => bench(id),
+                Some(("json", text)) => serde_json::from_str(text).unwrap(),
+                _ if case == "bomber" => bench("bomber-cropped-leather"),
+                _ => bench("hoodie-raglan"),
             };
             let avatar = mannequin();
             if dump {
                 println!("hash avatar.vertices {:016x}", hash_v3(&avatar.0.vertices));
             }
-            let t = build(&bench(id), &avatar);
+            let mut t = build(&spec, &avatar);
+            // `--inactive PREFIX`: leave every seam whose id starts with PREFIX unsewn.
+            if let Some(prefix) = value("--inactive") {
+                let ids: Vec<String> = t
+                    .seams
+                    .iter()
+                    .filter(|s| s.id.starts_with(&prefix))
+                    .map(|s| s.id.clone())
+                    .collect();
+                t.inactive_seams.extend(ids);
+            }
             let mut project = FittingProject::basic(GarmentKind::Tshirt, 2, mannequin_path());
             project.template = t.clone();
             let scene = project.compile().unwrap();
             let surface = scene.collider.surface.as_ref().clone();
+            println!(
+                "init {}",
+                check_vbd_initialization(scene.garment.clone(), &surface, &scene.state)
+                    .map_or_else(|e| format!("FAILED: {e}"), |_| "clear".into())
+            );
             (t, scene.garment.clone(), surface, scene.state.clone(), 0.5)
         }
         other => panic!("unknown case {other}"),
@@ -482,7 +502,61 @@ fn main() {
         );
     }
     let collider = MeshCollider::new(Arc::new(avatar_surface.clone()), 1.).unwrap();
-    let mut solver = VbdSolver::new(garment.clone(), Some(&avatar_surface), &state).unwrap();
+    // `--ramp K`: the app's seam ramp (`sdf_arrange::SEAM_RAMP_STAGES`, stiffness 0.25, 0.60,
+    // then 1.0 of the seams open wider than 5 cm, as `agent_headless::run_simulation` runs it for
+    // a run of `seconds`), its stage times stretched K times. `--ramp-all` ramps those seams on a
+    // lapel coat too, which `open_seam_mask` leaves out.
+    let ramp: Option<f64> = value("--ramp").map(|s| s.parse().unwrap());
+    let base: Vec<f64> = garment.seams.iter().map(|s| s.stiffness).collect();
+    let mask: Vec<bool> = if flag("--ramp-all").is_some() {
+        garment
+            .seams
+            .iter()
+            .map(|s| {
+                !s.id.starts_with("tack:")
+                    && !s.id.ends_with("-roll")
+                    && s.max_gap(&state.x) > sdf_arrange::SEAM_RAMP_GAP_THRESHOLD_M
+            })
+            .collect()
+    } else {
+        sdf_arrange::open_seam_mask(&garment, &state.x)
+    };
+    // `--ramp-budget S`: the run length the stage times are drawn from (default `seconds`).
+    let budget: f64 = value("--ramp-budget").map_or(seconds, |s| s.parse().unwrap());
+    let stage_of = |elapsed: f64| -> (usize, f64) {
+        let k = ramp.unwrap_or(1.);
+        let seconds = budget;
+        let stages = sdf_arrange::SEAM_RAMP_STAGES;
+        let t1 = stages[1].0.min((seconds * 0.25).max(0.05)) * k;
+        let t2 = stages[2].0.min((seconds * 0.55).max(0.10)) * k;
+        if elapsed >= t2 {
+            (2, stages[2].1)
+        } else if elapsed >= t1 {
+            (1, stages[1].1)
+        } else {
+            (0, stages[0].1)
+        }
+    };
+    let ramped = ramp.is_some() && mask.iter().any(|m| *m);
+    let mut stage = if ramped { stage_of(0.).0 } else { 2 };
+    let first = if ramped {
+        Arc::new(sdf_arrange::scale_masked_garment_seams(
+            &garment,
+            &base,
+            &mask,
+            stage_of(0.).1,
+        ))
+    } else {
+        garment.clone()
+    };
+    if ramp.is_some() {
+        println!(
+            "ramp: {} of {} seams ramped",
+            mask.iter().filter(|m| **m).count(),
+            mask.len()
+        );
+    }
+    let mut solver = VbdSolver::new(first, Some(&avatar_surface), &state).unwrap();
     let settings = VbdSettings {
         dt: 1. / 120.,
         iterations: 24,
@@ -490,9 +564,39 @@ fn main() {
         ..Default::default()
     };
     let trace: Option<usize> = value("--trace").map(|s| s.parse().unwrap());
+    if trace.is_some() {
+        let mut gaps: Vec<(&str, f64)> = garment
+            .seams
+            .iter()
+            .filter(|s| !s.id.starts_with("tack:"))
+            .map(|s| (s.id.as_str(), s.max_gap(&state.x)))
+            .collect();
+        gaps.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let open: Vec<String> = gaps
+            .iter()
+            .filter(|(_, g)| *g > 0.02)
+            .map(|(id, g)| format!("{id} {:.0}mm", g * 1000.))
+            .collect();
+        println!("start: seams over 2 cm open: {}", open.join(", "));
+    }
     let mut step = 0usize;
     while state.time < seconds {
         solver.step(&mut state, &settings, None).unwrap();
+        if stage < 2 {
+            let (next, scale) = stage_of(state.time + 1e-9);
+            if next > stage {
+                stage = next;
+                let g = if next == 2 {
+                    garment.clone()
+                } else {
+                    Arc::new(sdf_arrange::scale_masked_garment_seams(
+                        &garment, &base, &mask, scale,
+                    ))
+                };
+                solver.set_garment(g).unwrap();
+                println!("ramp: stage {next} (x{scale}) at t={:.3}s", state.time);
+            }
+        }
         step += 1;
         if dump && (step <= 4 || step.is_power_of_two() || step.is_multiple_of(60)) {
             dump_state(step, &garment, &state.x, &state.v);
@@ -512,11 +616,25 @@ fn main() {
                 .collect();
             let lapels = if case.starts_with("trench") {
                 let notch = v_notch_mouth_m(&garment, &state.x);
+                // Speed of each piece of the lapel and collar region, rms and max, cm/s.
+                let speeds: Vec<String> = ["lapel-right", "lapel-left", "collar-upper"]
+                    .iter()
+                    .filter_map(|id| garment.panels.iter().find(|p| p.id == *id))
+                    .map(|p| {
+                        let v = &state.v[p.vertices.clone()];
+                        let rms = (v.iter().map(|q| q.length_squared()).sum::<f64>()
+                            / v.len() as f64)
+                            .sqrt();
+                        let max = v.iter().map(|q| q.length()).fold(0f64, f64::max);
+                        format!("{} v={:.1}/{:.1}", p.id, rms * 100., max * 100.)
+                    })
+                    .collect();
                 format!(
-                    " | notch=({:.1},{:.1})mm {}",
+                    " | notch=({:.1},{:.1})mm {} | {}",
                     notch[0] * 1000.,
                     notch[1] * 1000.,
-                    lapel_state(&template, &garment, &collider, &state.x)
+                    lapel_state(&template, &garment, &collider, &state.x),
+                    speeds.join(" ")
                 )
             } else {
                 String::new()
