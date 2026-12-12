@@ -1802,3 +1802,292 @@ fn curved_outline_with_interior_grade_rules_grades_each_point_accurately() {
         }
     }
 }
+
+fn assert_templates_equal(a: &GarmentTemplate, b: &GarmentTemplate, tol: f64, label: &str) {
+    assert_eq!(a.panels.len(), b.panels.len(), "{label}: panel count");
+    for (pa, pb) in a.panels.iter().zip(&b.panels) {
+        assert_eq!(pa.id, pb.id, "{label}: panel id");
+        let (Some(ga), Some(gb)) = (&pa.polygon, &pb.polygon) else {
+            assert_eq!(pa.polygon.is_some(), pb.polygon.is_some(), "{label}");
+            continue;
+        };
+        assert_eq!(
+            ga.points.len(),
+            gb.points.len(),
+            "{label} {}: points",
+            pa.id
+        );
+        for (i, (p, q)) in ga.points.iter().zip(&gb.points).enumerate() {
+            assert!(
+                p.distance(*q) < tol,
+                "{label} {} point {i} ({}) moved: {p:?} vs {q:?}",
+                pa.id,
+                ga.edges[i]
+            );
+        }
+        assert_eq!(
+            ga.curves.len(),
+            gb.curves.len(),
+            "{label} {}: curves",
+            pa.id
+        );
+        for (edge, ca) in &ga.curves {
+            let cb = gb.curves.get(edge).expect("same curve edge");
+            for k in 0..2 {
+                assert!(
+                    ca[k].distance(cb[k]) < tol,
+                    "{label} {} curve {edge}[{k}] moved: {:?} vs {:?}",
+                    pa.id,
+                    ca[k],
+                    cb[k]
+                );
+            }
+        }
+        assert_eq!(ga.holes.len(), gb.holes.len(), "{label} {}: holes", pa.id);
+        for (ha, hb) in ga.holes.iter().zip(&gb.holes) {
+            for (p, q) in ha.points.iter().zip(&hb.points) {
+                assert!(p.distance(*q) < tol, "{label} {} hole point moved", pa.id);
+            }
+        }
+        assert_eq!(ga.lines.len(), gb.lines.len(), "{label} {}: lines", pa.id);
+        for (la, lb) in ga.lines.iter().zip(&gb.lines) {
+            for (p, q) in la.points.iter().zip(&lb.points) {
+                assert!(p.distance(*q) < tol, "{label} {} line point moved", pa.id);
+            }
+        }
+        assert_eq!(
+            ga.notches.len(),
+            gb.notches.len(),
+            "{label} {}: notches",
+            pa.id
+        );
+        for (edge, na) in &ga.notches {
+            let nb = gb.notches.get(edge).expect("same notch edge");
+            assert_eq!(
+                na.len(),
+                nb.len(),
+                "{label} {} notch count on {edge}",
+                pa.id
+            );
+            for (x, y) in na.iter().zip(nb) {
+                assert!(
+                    (x.at - y.at).abs() < tol,
+                    "{label} {} notch on {edge} moved: {} vs {}",
+                    pa.id,
+                    x.at,
+                    y.at
+                );
+            }
+        }
+    }
+    assert_eq!(a.graphics.len(), b.graphics.len(), "{label}: graphics");
+    for (ga, gb) in a.graphics.iter().zip(&b.graphics) {
+        assert_eq!(ga.id, gb.id, "{label}: graphic id");
+        assert!(
+            ga.center_m.distance(gb.center_m) < tol,
+            "{label} graphic {} center moved: {:?} vs {:?}",
+            ga.id,
+            ga.center_m,
+            gb.center_m
+        );
+        assert!(
+            ga.size_m.distance(gb.size_m) < tol,
+            "{label} graphic {} size moved: {:?} vs {:?}",
+            ga.id,
+            ga.size_m,
+            gb.size_m
+        );
+    }
+}
+
+#[test]
+fn removing_a_size_preserves_every_other_size_across_groups_and_step_rules() {
+    let mut t = graded_tshirt();
+    // Curve on both front and back, plus notches and graphics on both panels.
+    for panel in ["front", "back"] {
+        let idx = index(&t, panel, "side-right");
+        let poly = t
+            .panels
+            .iter_mut()
+            .find(|p| p.id == panel)
+            .unwrap()
+            .polygon
+            .as_mut()
+            .unwrap();
+        let (u, h) = (poly.points[idx], poly.points[idx + 1]);
+        poly.curves.insert(
+            "side-right".into(),
+            [
+                u + (h - u) / 3. - DVec2::new(0.012, 0.),
+                u + (h - u) * 2. / 3. - DVec2::new(0.012, 0.),
+            ],
+        );
+        poly.notches.insert(
+            "side-right".into(),
+            vec![Notch::new(0.5, 0.005, NotchKind::Slit)],
+        );
+    }
+    for (id, panel) in [("logo-front", "front"), ("logo-back", "back")] {
+        t.graphics.push(GraphicPlacement {
+            id: id.into(),
+            panel_id: panel.into(),
+            asset_id: "asset".into(),
+            center_m: DVec2::new(0.30, 0.30),
+            size_m: DVec2::new(0.08, 0.05),
+            rotation_degrees: 0.,
+            side: GraphicSide::Front,
+            opacity: 1.,
+        });
+    }
+
+    let g = t.grading.as_mut().unwrap();
+    let g1 = g.groups[0].id.clone(); // sizes s1(S), s2(M base), s3(L), s4(XL)
+    // Add a second group sharing the exact same size IDs s1..s4, assigned to "back".
+    let g2 = g.add_group("BackGroup", &["XS", "S", "M", "L"], 1).unwrap();
+    g.assign(&["back".into()], &g2).unwrap();
+
+    // Give front (g1) a stepped curve rule, a notch rule, and a graphic rule.
+    g.set_step(
+        &Target::Curve {
+            panel: "front".into(),
+            edge: "side-right".into(),
+        },
+        DVec2::new(-2., 0.5) * MM,
+    )
+    .unwrap();
+    g.set_notch_rule(
+        "front",
+        NotchRule {
+            edge: "side-right".into(),
+            at: 0.5,
+            mode: NotchMode::FromStart,
+            deltas: BTreeMap::from([
+                ("s1".into(), -2. * MM),
+                ("s3".into(), 3. * MM),
+                ("s4".into(), 6. * MM),
+            ]),
+        },
+    )
+    .unwrap();
+    g.set_graphic_rule(
+        "logo-front",
+        fashioncraft::garment::grading::GraphicRule {
+            offsets: BTreeMap::from([
+                ("s1".into(), DVec2::new(-2., 0.) * MM),
+                ("s3".into(), DVec2::new(2., 1.) * MM),
+                ("s4".into(), DVec2::new(4., 2.) * MM),
+            ]),
+            scales: BTreeMap::from([("s1".into(), 0.9), ("s3".into(), 1.1), ("s4".into(), 1.2)]),
+        },
+    )
+    .unwrap();
+
+    // Give back (g2) per-size deltas on s3 (the ID we will remove from g1!), a curve rule,
+    // a notch rule, and a graphic rule on s3.
+    g.set_delta(&point("back", "hem"), "s3", DVec2::new(14., 22.) * MM)
+        .unwrap();
+    g.set_delta(
+        &Target::Curve {
+            panel: "back".into(),
+            edge: "side-right".into(),
+        },
+        "s3",
+        DVec2::new(-5., 0.) * MM,
+    )
+    .unwrap();
+    g.set_notch_rule(
+        "back",
+        NotchRule {
+            edge: "side-right".into(),
+            at: 0.5,
+            mode: NotchMode::FromEnd,
+            deltas: BTreeMap::from([("s3".into(), 4. * MM), ("s4".into(), 8. * MM)]),
+        },
+    )
+    .unwrap();
+    g.set_graphic_rule(
+        "logo-back",
+        fashioncraft::garment::grading::GraphicRule {
+            offsets: BTreeMap::from([
+                ("s3".into(), DVec2::new(7., -3.) * MM),
+                ("s4".into(), DVec2::new(12., -6.) * MM),
+            ]),
+            scales: BTreeMap::from([("s3".into(), 1.35), ("s4".into(), 1.5)]),
+        },
+    )
+    .unwrap();
+
+    // Snapshot every (group, size) template before removing s3 from g1.
+    let mut before: BTreeMap<(String, String), GarmentTemplate> = BTreeMap::new();
+    for group in &t.grading.as_ref().unwrap().groups {
+        for size in &group.sizes {
+            let snap = template_in_size(&t, &group.id, &size.id).unwrap();
+            before.insert((group.id.clone(), size.id.clone()), snap);
+        }
+    }
+
+    // Remove intermediate size s3 ("L") from g1; XL (s4) in g1 has step rules, and g2 has s3!
+    t.grading.as_mut().unwrap().remove_size(&g1, "s3").unwrap();
+
+    // Every remaining size in EVERY group must match point-for-point within 1e-12.
+    for group in &t.grading.as_ref().unwrap().groups {
+        for size in &group.sizes {
+            let after = template_in_size(&t, &group.id, &size.id).unwrap();
+            let prev = &before[&(group.id.clone(), size.id.clone())];
+            assert_templates_equal(
+                prev,
+                &after,
+                1e-12,
+                &format!(
+                    "after remove_size({g1}, s3): group {} size {}",
+                    group.id, size.id
+                ),
+            );
+        }
+    }
+
+    // Also verify after sanitize (as the UI calls sanitize right after remove_size).
+    let template_for_sanitize = t.clone();
+    t.grading.as_mut().unwrap().sanitize(&template_for_sanitize);
+    for group in &t.grading.as_ref().unwrap().groups {
+        for size in &group.sizes {
+            let after = template_in_size(&t, &group.id, &size.id).unwrap();
+            let prev = &before[&(group.id.clone(), size.id.clone())];
+            assert_templates_equal(
+                prev,
+                &after,
+                1e-12,
+                &format!("after sanitize: group {} size {}", group.id, size.id),
+            );
+        }
+    }
+
+    // Also test removing an intermediate size BELOW base (add XS to g1 with step rules, base M,
+    // remove S): XS must keep its -2*step geometry.
+    let mut t2 = graded_tshirt();
+    let g2_mut = t2.grading.as_mut().unwrap();
+    let gid = g2_mut.groups[0].id.clone();
+    let xs = g2_mut.insert_size(&gid, "XS", 0).unwrap();
+    let s = g2_mut.groups[0]
+        .sizes
+        .iter()
+        .find(|sz| sz.name == "S")
+        .unwrap()
+        .id
+        .clone();
+    let before_t2: BTreeMap<String, GarmentTemplate> = t2.grading.as_ref().unwrap().groups[0]
+        .sizes
+        .iter()
+        .map(|sz| (sz.id.clone(), template_in_size(&t2, &gid, &sz.id).unwrap()))
+        .collect();
+    t2.grading.as_mut().unwrap().remove_size(&gid, &s).unwrap();
+    for sz in &t2.grading.as_ref().unwrap().groups[0].sizes {
+        let after = template_in_size(&t2, &gid, &sz.id).unwrap();
+        assert_templates_equal(
+            &before_t2[&sz.id],
+            &after,
+            1e-12,
+            &format!("after removing size below base (XS={xs}): {}", sz.id),
+        );
+    }
+}

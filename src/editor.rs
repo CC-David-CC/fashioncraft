@@ -6,9 +6,10 @@
 //! inspector docked on the right, and a status bar along the bottom.
 //!
 //! Every colour, glyph, label and layout choice in this file is original to this
-//! project. No CLO3D asset, icon, artwork, font or screenshot is used, and no
-//! CLO3D control is imitated at the pixel level; the shape of a docked viewport
-//! workspace is a generic CAD convention shared by many applications.
+//! project. No third-party commercial asset, icon, artwork, font or screenshot
+//! is used, and no external control is imitated at the pixel level; the shape
+//! of a docked viewport workspace is a generic CAD convention shared by many
+//! applications.
 //!
 //! Presentation only: the worker thread, solver calls, file I/O and camera
 //! interaction below are unchanged from the previous layout.

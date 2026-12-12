@@ -378,3 +378,216 @@ fn each_piece_label_carries_its_cutting_data() {
         assert!(!label.contains("Cut"), "{label}");
     }
 }
+
+/// A 400 × 600 mm drafted panel graded S, M (base), L, XL with +10 mm width per size.
+fn graded_rectangle() -> fashioncraft::garment::GarmentTemplate {
+    use fashioncraft::{
+        authoring::{self, Command},
+        garment::{
+            grading::{Grading, Target},
+            meshing::MeshingSettings,
+            presets::{GarmentKind, basic},
+            shapes::Primitive,
+        },
+    };
+    use glam::DVec2;
+    let mut t = authoring::apply(
+        &basic(GarmentKind::Tshirt, 0),
+        Command::Primitive {
+            kind: Primitive::Rectangle,
+            size: DVec2::new(0.4, 0.6),
+            origin: DVec2::ZERO,
+            sweep_degrees: 360.,
+            replace: true,
+            meshing: MeshingSettings::default(),
+            fabric: "woven-reference".into(),
+        },
+    )
+    .unwrap()
+    .template;
+    let panel = t.panels[0].id.clone();
+    let poly = t.panels[0].polygon.as_ref().unwrap();
+    let right_edges: Vec<String> = poly
+        .points
+        .iter()
+        .zip(&poly.edges)
+        .filter(|(p, _)| (p.x - 0.4).abs() < 1e-9)
+        .map(|(_, e)| e.clone())
+        .collect();
+    assert_eq!(right_edges.len(), 2);
+    let mut g = Grading::new("Sizes", &["S", "M", "L", "XL"], 1).unwrap();
+    for edge in right_edges {
+        g.set_step(
+            &Target::Point {
+                panel: panel.clone(),
+                edge,
+            },
+            DVec2::new(0.01, 0.),
+        )
+        .unwrap();
+    }
+    t.grading = Some(g);
+    t
+}
+
+/// Width of the single closed black sewing outline in a one-sheet PDF content stream, mm.
+fn sewing_outline_width_mm(body: &str) -> f64 {
+    let line = body
+        .lines()
+        .find(|l| l.starts_with("0.000 0.000 0.000 RG 0.3 w [] 0 d") && l.ends_with(" h S"))
+        .expect("closed sewing outline");
+    let nums: Vec<f64> = line.split(' ').filter_map(|w| w.parse().ok()).collect();
+    let xs: Vec<f64> = nums[5..].iter().step_by(2).copied().collect();
+    xs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+        - xs.iter().copied().fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn print_uses_active_size_geometry_and_labels_each_piece_with_its_size() {
+    let mut t = graded_rectangle();
+    let (group_id, l_id) = {
+        let g = &t.grading.as_ref().unwrap().groups[0];
+        let l = g.sizes.iter().find(|s| s.name == "L").unwrap().id.clone();
+        (g.id.clone(), l)
+    };
+
+    // Without an active size, prints the base size (M: 400 mm) and labels it as base.
+    let (base_bytes, _) = pdf(&t, no_cover(Paper::Sheet));
+    let base_pages = pages(&objects(&base_bytes));
+    let ((base_w_pt, _), base_body) = &base_pages[0];
+    assert!(
+        (sewing_outline_width_mm(base_body) - 400.0).abs() < 1e-3,
+        "base outline width was {}",
+        sewing_outline_width_mm(base_body)
+    );
+    assert!(
+        (base_w_pt / PT - 440.0).abs() < 1e-3,
+        "base sheet width was {}",
+        base_w_pt / PT
+    );
+    assert!(
+        base_body.contains("Size M \\(base\\)"),
+        "expected base size label in PDF: {base_body}"
+    );
+    let base_svg = export::print_pattern_svg(&t).unwrap();
+    assert!(
+        base_svg.contains("width=\"440.000mm\"") && base_svg.contains("Size M (base)"),
+        "expected base size in SVG: {base_svg}"
+    );
+
+    // With size L active (+10 mm width -> 410 mm), prints L's exact width and labels it L.
+    t.grading
+        .as_mut()
+        .unwrap()
+        .set_active(&group_id, &l_id)
+        .unwrap();
+    let (l_bytes, _) = pdf(&t, no_cover(Paper::Sheet));
+    let l_pages = pages(&objects(&l_bytes));
+    let ((l_w_pt, _), l_body) = &l_pages[0];
+    assert!(
+        (sewing_outline_width_mm(l_body) - 410.0).abs() < 1e-3,
+        "L outline width was {}",
+        sewing_outline_width_mm(l_body)
+    );
+    assert!(
+        (l_w_pt / PT - 450.0).abs() < 1e-3,
+        "L sheet width was {}",
+        l_w_pt / PT
+    );
+    assert!(
+        l_body.contains("Size L)") && l_body.contains("410.0"),
+        "expected size L label in PDF: {l_body}"
+    );
+    let l_svg = export::print_pattern_svg(&t).unwrap();
+    assert!(
+        l_svg.contains("width=\"450.000mm\"") && l_svg.contains("Size L"),
+        "expected size L in SVG: {l_svg}"
+    );
+
+    // Spanish labels use Talla.
+    let (es_bytes, _) = pdf(
+        &t,
+        PrintOptions {
+            language: PrintLanguage::Spanish,
+            ..no_cover(Paper::Sheet)
+        },
+    );
+    let es_body = &pages(&objects(&es_bytes))[0].1;
+    assert!(
+        es_body.contains("Talla L)"),
+        "expected Spanish Talla L label: {es_body}"
+    );
+}
+
+#[test]
+fn print_options_size_overrides_active_and_multi_group_labels_each_piece() {
+    let mut t = graded_rectangle();
+    // Base M is active, but PrintOptions.size requests L (410 mm) or S (390 mm).
+    let (l_bytes, _) = pdf(
+        &t,
+        PrintOptions {
+            size: Some("L".into()),
+            ..PrintOptions::on(Paper::Sheet)
+        },
+    );
+    let l_pages = pages(&objects(&l_bytes));
+    assert!(l_pages[0].1.contains("Size L"), "cover should carry size L");
+    assert!((sewing_outline_width_mm(&l_pages[1].1) - 410.0).abs() < 1e-3);
+    assert!(l_pages[1].1.contains("Size L)"));
+
+    let (s_bytes, _) = pdf(
+        &t,
+        PrintOptions {
+            size: Some("S".into()),
+            ..no_cover(Paper::Sheet)
+        },
+    );
+    let s_body = &pages(&objects(&s_bytes))[0].1;
+    assert!(
+        (sewing_outline_width_mm(s_body) - 390.0).abs() < 1e-3,
+        "S outline width was {}",
+        sewing_outline_width_mm(s_body)
+    );
+    assert!(s_body.contains("Size S)"));
+
+    // Requesting a size that does not exist fails explicitly.
+    assert!(
+        print_pattern_pdf(
+            &t,
+            &PrintOptions {
+                size: Some("XXXL".into()),
+                ..no_cover(Paper::Sheet)
+            }
+        )
+        .is_err()
+    );
+
+    // Two pieces in two different size groups: each piece prints in its own group's active size.
+    let mut second = t.panels[0].clone();
+    second.id = "panel_2".into();
+    second.name = "Second".into();
+    t.panels.push(second);
+    let g = t.grading.as_mut().unwrap();
+    let g1 = g.groups[0].id.clone();
+    let l_id = g.groups[0]
+        .sizes
+        .iter()
+        .find(|s| s.name == "L")
+        .unwrap()
+        .id
+        .clone();
+    g.set_active(&g1, &l_id).unwrap();
+    let g2 = g.add_group("Petite", &["PS", "PM"], 1).unwrap();
+    g.assign(&["panel_2".into()], &g2).unwrap();
+
+    let (multi_bytes, _) = pdf(&t, no_cover(Paper::Sheet));
+    let multi_body = &pages(&objects(&multi_bytes))[0].1;
+    assert!(
+        multi_body.contains("panel_1 ? panel_1 \\(410.0 ? 600.0 mm\\) ? Size L)"),
+        "first piece should be Size L: {multi_body}"
+    );
+    assert!(
+        multi_body.contains("panel_2 ? Second \\(400.0 ? 600.0 mm\\) ? Size PM \\(base\\))"),
+        "second piece should be Size PM (base): {multi_body}"
+    );
+}

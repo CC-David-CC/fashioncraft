@@ -469,13 +469,22 @@ impl Grading {
         let groups: BTreeSet<String> = self.groups.iter().map(|g| g.id.clone()).collect();
         self.panel_groups
             .retain(|p, g| groups.contains(g) && template.panels.iter().any(|q| &q.id == p));
-        let sizes: BTreeSet<String> = self
+        let sizes_by_group: BTreeMap<String, BTreeSet<String>> = self
             .groups
             .iter()
-            .flat_map(|g| g.sizes.iter().map(|s| s.id.clone()))
+            .map(|g| (g.id.clone(), g.sizes.iter().map(|s| s.id.clone()).collect()))
             .collect();
-        let keep_sizes = |m: &mut BTreeMap<String, DVec2>| m.retain(|s, _| sizes.contains(s));
-        self.panels.retain(|id, rules| {
+        let default_group = self.groups.first().map(|g| g.id.as_str());
+        let panel_sizes = |panel_id: &str| -> Option<&BTreeSet<String>> {
+            let gid = self
+                .panel_groups
+                .get(panel_id)
+                .map(String::as_str)
+                .or(default_group)?;
+            sizes_by_group.get(gid)
+        };
+        let mut kept_panels = std::mem::take(&mut self.panels);
+        kept_panels.retain(|id, rules| {
             let Some(polygon) = template
                 .panels
                 .iter()
@@ -484,6 +493,8 @@ impl Grading {
             else {
                 return false;
             };
+            let sizes = panel_sizes(id);
+            let keep_size = |s: &String| sizes.is_some_and(|set| set.contains(s));
             let has = |e: &String| polygon.edges.contains(e);
             rules.points.retain(|e, _| has(e));
             rules.proportional.retain(has);
@@ -491,7 +502,7 @@ impl Grading {
                 .curves
                 .retain(|e, _| polygon.curves.contains_key(e) && has(e));
             for rule in rules.points.values_mut().chain(rules.curves.values_mut()) {
-                keep_sizes(&mut rule.deltas);
+                rule.deltas.retain(|s, _| keep_size(s));
             }
             rules.notches.retain(|n| {
                 polygon
@@ -500,16 +511,23 @@ impl Grading {
                     .is_some_and(|list| list.iter().any(|m| (m.at - n.at).abs() <= NOTCH_MATCH))
             });
             for notch in &mut rules.notches {
-                notch.deltas.retain(|s, _| sizes.contains(s));
+                notch.deltas.retain(|s, _| keep_size(s));
             }
             !rules.is_empty()
         });
-        self.graphics.retain(|id, rule| {
-            rule.offsets.retain(|s, _| sizes.contains(s));
-            rule.scales.retain(|s, _| sizes.contains(s));
-            template.graphics.iter().any(|g| &g.id == id)
-                && (!rule.offsets.is_empty() || !rule.scales.is_empty())
+        self.panels = kept_panels;
+        let mut kept_graphics = std::mem::take(&mut self.graphics);
+        kept_graphics.retain(|id, rule| {
+            let Some(placement) = template.graphics.iter().find(|g| &g.id == id) else {
+                return false;
+            };
+            let sizes = panel_sizes(&placement.panel_id);
+            let keep_size = |s: &String| sizes.is_some_and(|set| set.contains(s));
+            rule.offsets.retain(|s, _| keep_size(s));
+            rule.scales.retain(|s, _| keep_size(s));
+            !rule.offsets.is_empty() || !rule.scales.is_empty()
         });
+        self.graphics = kept_graphics;
     }
 
     // --- Sizes -------------------------------------------------------------------------
@@ -693,28 +711,55 @@ impl Grading {
             .hidden = hidden;
         Ok(())
     }
-    /// Remove a size and its growths. The base size cannot be removed.
+    /// Remove a size and its growths from `group`. The base size cannot be removed.
+    ///
+    /// Other groups that share the same size id are untouched, and stepped rules in `group`
+    /// are spelled out before removing an interior size so every remaining size keeps its
+    /// exact geometry.
     pub fn remove_size(&mut self, group: &str, size: &str) -> Result<(), String> {
-        let g = self.group_mut(group)?;
-        if g.is_base(size) {
+        let old = self
+            .group(group)
+            .ok_or_else(|| format!("No size group {group}"))?
+            .clone();
+        if old.is_base(size) {
             return Err("The base size cannot be removed".into());
         }
-        let rank = g.rank(size).ok_or("No such size")?;
+        let rank = old.rank(size).ok_or("No such size")?;
+        let end = rank == 0 || rank + 1 == old.sizes.len();
+        let panels: Vec<String> = self
+            .panels
+            .keys()
+            .filter(|p| self.group_of(p).is_some_and(|pg| pg.id == group))
+            .cloned()
+            .collect();
+        let g = self.group_mut(group)?;
         g.sizes.remove(rank);
         if g.active.as_deref() == Some(size) {
             g.active = None;
         }
-        for rules in self.panels.values_mut() {
-            for rule in rules.points.values_mut().chain(rules.curves.values_mut()) {
-                rule.deltas.remove(size);
+        for panel in panels {
+            if let Some(rules) = self.panels.get_mut(&panel) {
+                for rule in rules.points.values_mut().chain(rules.curves.values_mut()) {
+                    if rule.step.is_some() && !end {
+                        *rule = rule.spelled(&old);
+                    }
+                    rule.deltas.remove(size);
+                }
+                for notch in &mut rules.notches {
+                    notch.deltas.remove(size);
+                }
             }
-            for notch in &mut rules.notches {
-                notch.deltas.remove(size);
-            }
+            self.tidy(&panel);
         }
-        for rule in self.graphics.values_mut() {
-            rule.offsets.remove(size);
-            rule.scales.remove(size);
+        // Graphic rules are keyed by placement id rather than panel id; only drop `size`
+        // globally when no other group still defines a size with that id (otherwise
+        // `sanitize` removes dead entries per graphic's panel group).
+        if !self.groups.iter().any(|g| g.rank(size).is_some()) {
+            self.graphics.retain(|_, rule| {
+                rule.offsets.remove(size);
+                rule.scales.remove(size);
+                !rule.offsets.is_empty() || !rule.scales.is_empty()
+            });
         }
         Ok(())
     }

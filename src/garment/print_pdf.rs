@@ -127,7 +127,7 @@ pub enum PrintLanguage {
 }
 
 /// How to print the pattern.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PrintOptions {
     pub paper: Paper,
     /// A first page with how to print, the test square, the line legend and the page map
@@ -137,6 +137,10 @@ pub struct PrintOptions {
     /// down. The print is scaled by 100 / measured so it comes out at its true size.
     pub measured_check_mm: [f64; 2],
     pub language: PrintLanguage,
+    /// Size to print (size id or name in `template.grading`, or a label on an ungraded
+    /// template). When `None`, prints each group's active size (or its base size when no
+    /// active size is set).
+    pub size: Option<String>,
 }
 
 impl Default for PrintOptions {
@@ -146,6 +150,7 @@ impl Default for PrintOptions {
             cover: true,
             measured_check_mm: [CHECK_SQUARE_MM; 2],
             language: PrintLanguage::English,
+            size: None,
         }
     }
 }
@@ -258,6 +263,7 @@ fn tr(language: PrintLanguage, en: &'static str) -> &'static str {
         "Down" => "A lo alto",
         "Made with FashionCraft" => "Hecho con FashionCraft",
         "Cut" => "Cortar",
+        "Size" => "Talla",
         "mirrored" => "en espejo",
         "on the fold" => "al doblez",
         _ => en,
@@ -270,6 +276,7 @@ enum Style {
     Cutting,
     Notch,
     Internal,
+    Drill,
     Grain,
     Ruler,
 }
@@ -292,14 +299,15 @@ enum Mark {
 /// so such prints are as before.
 fn cutting_label(panel: &crate::garment::template::Panel, language: PrintLanguage) -> String {
     let c = &panel.cutting;
-    if c.right == 1 && c.left == 0 && c.fold_edge.is_none() && c.category.is_empty() {
+    let fold_edge = panel.fold_line().and(c.fold_edge.as_deref());
+    if c.right == 1 && c.left == 0 && fold_edge.is_none() && c.category.is_empty() {
         return String::new();
     }
     let mut text = format!(" · {} {}", tr(language, "Cut"), c.right);
     if c.left > 0 {
         text.push_str(&format!(" + {} {}", c.left, tr(language, "mirrored")));
     }
-    if let Some(edge) = &c.fold_edge {
+    if let Some(edge) = fold_edge {
         text.push_str(&format!(" · {} ({edge})", tr(language, "on the fold")));
     }
     if !c.category.is_empty() {
@@ -308,24 +316,39 @@ fn cutting_label(panel: &crate::garment::template::Panel, language: PrintLanguag
     text
 }
 
+/// The piece's size tag after its dimensions, empty when ungraded and no size was requested.
+fn size_label(size: Option<&str>, language: PrintLanguage) -> String {
+    match size {
+        Some(s) if !s.is_empty() => format!(" · {} {s}", tr(language, "Size")),
+        _ => String::new(),
+    }
+}
+
 /// Everything on the sheet, in sheet millimetres (y downward), as the print SVG draws it.
 fn marks(
     template: &GarmentTemplate,
     layout: &PrintLayout,
+    panel_sizes: &[Option<String>],
     language: PrintLanguage,
 ) -> Result<Vec<Mark>, String> {
     let mut out = vec![];
     let mut y = MARGIN_MM;
-    for (panel, (min, size)) in template.panels.iter().zip(&layout.pieces) {
+    for ((panel, (min, size)), panel_size) in template
+        .panels
+        .iter()
+        .zip(&layout.pieces)
+        .zip(panel_sizes.iter().chain(std::iter::repeat(&None)))
+    {
         out.push(Mark::Text {
             at: DVec2::new(MARGIN_MM, y + 5.),
             size: 5.,
             text: format!(
-                "{} — {} ({:.1} × {:.1} mm){}",
+                "{} — {} ({:.1} × {:.1} mm){}{}",
                 panel.id,
                 panel.name,
                 size.x,
                 size.y,
+                size_label(panel_size.as_deref(), language),
                 cutting_label(panel, language)
             ),
         });
@@ -348,15 +371,31 @@ fn marks(
                 }
             }
             out.push(line(outer, true, Style::Sewing));
-            for hole in &polygon.holes {
+            let dart_holes: Vec<bool> = polygon
+                .holes
+                .iter()
+                .map(|hole| super::markings::is_dart_hole(template, &panel.id, hole))
+                .collect();
+            for (hole, &is_dart) in polygon.holes.iter().zip(&dart_holes) {
+                let style = if is_dart {
+                    Style::Internal
+                } else {
+                    Style::Sewing
+                };
                 out.push(line(
                     hole.points.iter().map(|p| at(*p)).collect(),
                     true,
-                    Style::Sewing,
+                    style,
                 ));
             }
             if let Some(contour) = polygon.cutting_contour()? {
-                for ring in std::iter::once(&contour.outer).chain(contour.holes.iter()) {
+                let hole_rings = contour
+                    .holes
+                    .iter()
+                    .zip(&dart_holes)
+                    .filter(|(_, is_dart)| !**is_dart)
+                    .map(|(ring, _)| ring);
+                for ring in std::iter::once(&contour.outer).chain(hole_rings) {
                     out.push(line(
                         ring.iter().map(|p| at(*p)).collect(),
                         true,
@@ -379,6 +418,26 @@ fn marks(
                     l.samples()?.iter().map(|p| at(*p)).collect(),
                     false,
                     Style::Internal,
+                ));
+            }
+            for drill in super::markings::panel_dart_drill_points(template, panel) {
+                let center = at(drill);
+                let circle: Vec<DVec2> = (0..16)
+                    .map(|k| {
+                        let a = (k as f64 / 16.) * std::f64::consts::TAU;
+                        center + DVec2::new(a.cos(), a.sin()) * 1.5
+                    })
+                    .collect();
+                out.push(line(circle, true, Style::Drill));
+                out.push(line(
+                    vec![center - DVec2::new(2., 0.), center + DVec2::new(2., 0.)],
+                    false,
+                    Style::Drill,
+                ));
+                out.push(line(
+                    vec![center - DVec2::new(0., 2.), center + DVec2::new(0., 2.)],
+                    false,
+                    Style::Drill,
                 ));
             }
             polygon.outer_points()?
@@ -603,6 +662,7 @@ fn ink(style: Style, projector: bool) -> Ink {
             width: 0.3,
             dash: "[2 2] 0",
         },
+        (Style::Drill, false) => Ink::solid([0.333, 0.333, 0.333], 0.3),
         (Style::Grain, false) => Ink::solid([0.12, 0.36, 0.48], 0.3),
         (Style::Sewing | Style::Ruler, true) => Ink::solid([1., 1., 1.], 0.5),
         (Style::Cutting, true) => Ink {
@@ -616,6 +676,7 @@ fn ink(style: Style, projector: bool) -> Ink {
             width: 0.5,
             dash: "[2 2] 0",
         },
+        (Style::Drill, true) => Ink::solid([0.75, 0.75, 0.75], 0.5),
         (Style::Grain, true) => Ink::solid([0.45, 0.88, 0.95], 0.5),
     }
 }
@@ -825,13 +886,15 @@ pub fn print_pattern_pdf(
     template: &GarmentTemplate,
     options: &PrintOptions,
 ) -> Result<(Vec<u8>, PdfSummary), String> {
-    template.compile()?;
+    let (printed, panel_sizes) =
+        super::export::resolve_for_print(template, options.size.as_deref())?;
+    printed.compile()?;
     let scale = options.correction()?;
     let paper = options.paper;
     let language = options.language;
     let projector = paper == Paper::Projector;
-    let layout = print_layout(template)?;
-    let marks = scaled(marks(template, &layout, language)?, scale);
+    let layout = print_layout(&printed)?;
+    let marks = scaled(marks(&printed, &layout, &panel_sizes, language)?, scale);
     let sheet = DVec2::new(layout.width_mm, layout.height_mm) * scale;
     let Geometry { page, margin, tile } = geometry(paper, sheet);
     let columns = (sheet.x / tile.x - 1e-9).ceil().max(1.) as usize;
@@ -856,10 +919,18 @@ pub fn print_pattern_pdf(
     let total = tiles.len() + usize::from(cover);
     let mut pages: Vec<(DVec2, Vec<u8>)> = vec![];
     if cover {
+        let mut unique_sizes: Vec<&str> = vec![];
+        for s in panel_sizes.iter().flatten() {
+            if !s.is_empty() && !unique_sizes.contains(&s.as_str()) {
+                unique_sizes.push(s.as_str());
+            }
+        }
+        let size_summary = (!unique_sizes.is_empty()).then(|| unique_sizes.join(", "));
         let size = paper.size_mm().unwrap_or(DESK_PAPER_MM);
         let content = cover_page(
-            template,
+            &printed,
             options,
+            size_summary.as_deref(),
             scale,
             size,
             (rows, columns),
@@ -1044,9 +1115,11 @@ fn matching_marks(
 }
 
 /// The first page: how to print, the test square and ruler, the lines, the page map.
+#[allow(clippy::too_many_arguments)]
 fn cover_page(
     template: &GarmentTemplate,
     options: &PrintOptions,
+    size_summary: Option<&str>,
     scale: DVec2,
     size: DVec2,
     (rows, columns): (usize, usize),
@@ -1068,8 +1141,9 @@ fn cover_page(
         format!("{pattern_pages} {}", t("pattern pages"))
     };
     let mut subtitle = format!(
-        "{} · {} · {pages}",
+        "{}{} · {} · {pages}",
         t("Pattern at actual size (1:1)"),
+        size_label(size_summary, language),
         paper_name(language, paper)
     );
     if paper.framed() && rows * columns > 1 {

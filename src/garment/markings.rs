@@ -5,22 +5,25 @@
 //! changing one must not reset the drape. The cutting contour they describe is a
 //! separate contour from the sewing contour, so cutting and sewing stay distinct.
 //!
-//! Behaviour follows publicly documented CLO / Marvelous Designer workflows: a
-//! seam allowance is a per-boundary outward offset in millimetres; a notch is a
-//! marker at a stable position on a named boundary. A slit keeps its center at
-//! least 1 mm from either end; a V keeps its whole footprint (center +/- half its
-//! length) that far inside, so it cannot cross a corner. The notch marker is a
-//! **sewing-line guide**: it starts on the sampled sewing boundary and points
-//! outward by `length_m`. The cutting contour
+//! Model conventions: a seam allowance is a per-boundary outward offset in
+//! millimetres; a notch is a marker at a stable position on a named boundary. A
+//! slit keeps its center at least 1 mm from either end; a V keeps its whole
+//! footprint (center +/- half its length) that far inside, so it cannot cross a
+//! corner. The notch marker is a **sewing-line guide**: it starts on the sampled
+//! sewing boundary and points outward by `length_m`. The cutting contour
 //! is drawn separately and carries no notch marks, so a non-zero allowance leaves
 //! a gap between the marker tip and the cut edge. Duplicating a notch onto the
 //! cut line needs its own contract and tests (allowance smaller/larger than the
 //! marker, curved edges, bevels and hole orientation) and is deferred. See
 //! `docs/markings.md` for the sources and the limits.
+use super::GarmentTemplate;
 use super::domain::Hole;
 use super::polygon::PolygonPattern;
+use super::seam::SeamSpec;
+use super::template::Panel;
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A notch must stay at least this far (metres) from either boundary end. This
 /// mirrors the published editor rule ("at least 1 mm of space between the notch
@@ -30,6 +33,18 @@ pub const MIN_NOTCH_END_M: f64 = 0.001;
 pub const MAX_ALLOWANCE_M: f64 = 0.1;
 /// Longest accepted notch marker, in metres (50 mm).
 pub const MAX_NOTCH_LENGTH_M: f64 = 0.05;
+/// Standard distance (metres) a dart apex drill hole is backed off from the
+/// stitched dart apex into the dart intake (15 mm). Darts shorter than
+/// `DART_DRILL_INSET_M / 0.4` (37.5 mm) clamp the inset to 40 % of the dart
+/// depth so the punch hole stays strictly inside the dart intake and, on a
+/// double-ended diamond dart, the two apex holes stay separated.
+pub const DART_DRILL_INSET_M: f64 = 0.015;
+/// Distance (metres) from each dart mouth corner along its dart leg where
+/// `DartCutSew` places a matching mouth notch (2 mm, safely above
+/// [`MIN_NOTCH_END_M`]).
+pub const DART_MOUTH_NOTCH_OFFSET_M: f64 = 0.002;
+/// Depth (metres) of the mouth slit notches placed by `DartCutSew` (5 mm).
+pub const DART_MOUTH_NOTCH_LENGTH_M: f64 = 0.005;
 /// A miter longer than this multiple of the local allowance falls back to an
 /// explicit bevel instead of producing a spike on the cutting line.
 const MAX_MITER_RATIO: f64 = 8.0;
@@ -1178,6 +1193,207 @@ pub(crate) fn end_clearance(notch: &Notch) -> f64 {
             NotchKind::Slit => 0.,
             NotchKind::V => half,
         }
+}
+
+fn full_unit_range(range: [f64; 2]) -> bool {
+    range[0].is_finite()
+        && range[1].is_finite()
+        && range[0].abs() <= 1e-6
+        && (1. - range[1]).abs() <= 1e-6
+}
+
+fn covers_unit_interval(intervals: &mut [[f64; 2]]) -> bool {
+    if intervals.is_empty() {
+        return false;
+    }
+    intervals.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    if intervals[0][0] > 1e-6 {
+        return false;
+    }
+    let mut covered = 0.0f64;
+    for &[lo, hi] in intervals.iter() {
+        if lo > covered + 1e-6 {
+            return false;
+        }
+        covered = covered.max(hi);
+    }
+    covered >= 1. - 1e-6
+}
+
+/// Drill-hole point backed off from `apex` toward the midpoint of `mouth_a` and
+/// `mouth_b` by [`DART_DRILL_INSET_M`] (clamped to 40 % of the dart depth for
+/// very short darts).
+fn dart_drill_point(apex: DVec2, mouth_a: DVec2, mouth_b: DVec2) -> Option<DVec2> {
+    let mid = (mouth_a + mouth_b) * 0.5;
+    let delta = mid - apex;
+    let depth = delta.length();
+    if !depth.is_finite() || depth <= 1e-9 {
+        return None;
+    }
+    let inset = DART_DRILL_INSET_M.min(depth * 0.4);
+    Some(apex + delta * (inset / depth))
+}
+
+/// When `seam` joins two adjacent full edges of the loop `(points, edges)` on
+/// `panel_id` such that their shared corner sews to itself, returns
+/// `(prev_corner, shared_apex, next_corner)` in loop order.
+fn shared_apex_for_seam(
+    points: &[DVec2],
+    edges: &[String],
+    seam: &SeamSpec,
+    panel_id: &str,
+) -> Option<(DVec2, DVec2, DVec2)> {
+    let n = points.len();
+    if n < 3
+        || edges.len() != n
+        || !seam.a_tail.is_empty()
+        || !seam.b_tail.is_empty()
+        || seam.a.panel != panel_id
+        || seam.b.panel != panel_id
+        || !full_unit_range(seam.a.range)
+        || !full_unit_range(seam.b.range)
+    {
+        return None;
+    }
+    let (Some(ea), Some(eb)) = (seam.a.edge.as_deref(), seam.b.edge.as_deref()) else {
+        return None;
+    };
+    if ea == eb {
+        return None;
+    }
+    let ia = edges.iter().position(|e| e == ea)?;
+    let ib = edges.iter().position(|e| e == eb)?;
+    let k = if ib == (ia + 1) % n {
+        ia
+    } else if ia == (ib + 1) % n {
+        ib
+    } else {
+        return None;
+    };
+    let next_k = (k + 1) % n;
+    let prev = points[k];
+    let apex = points[next_k];
+    let next = points[(next_k + 1) % n];
+    let edge_ends = |idx: usize, rev: bool| {
+        let p0 = points[idx];
+        let p1 = points[(idx + 1) % n];
+        if rev { (p1, p0) } else { (p0, p1) }
+    };
+    let (a0, a1) = edge_ends(ia, seam.a.reversed);
+    let (b0, b1) = edge_ends(ib, seam.b.reversed ^ seam.reverse_b);
+    let apex_joined = (a0.distance(apex) < 1e-9 && b0.distance(apex) < 1e-9)
+        || (a1.distance(apex) < 1e-9 && b1.distance(apex) < 1e-9);
+    apex_joined.then_some((prev, apex, next))
+}
+
+/// True when every edge of `hole` on `panel_id` is fully sewn to another edge of
+/// the same hole on the same panel (for example, an internal diamond dart) and
+/// no seam connects the hole to any external edge or panel. Such holes are
+/// stitched internal darts rather than physical cutouts in production outputs.
+pub fn is_dart_hole(template: &GarmentTemplate, panel_id: &str, hole: &Hole) -> bool {
+    if validate_hole_structure(hole).is_err() {
+        return false;
+    }
+    let hole_edges: BTreeSet<&str> = hole.edges.iter().map(String::as_str).collect();
+    let mut coverage: BTreeMap<&str, Vec<[f64; 2]>> = BTreeMap::new();
+    for seam in &template.seams {
+        if template.inactive_seams.contains(&seam.id) {
+            continue;
+        }
+        let touches = seam.references().any(|r| {
+            r.panel == panel_id && r.edge.as_deref().is_some_and(|e| hole_edges.contains(e))
+        });
+        if !touches {
+            continue;
+        }
+        let all_inside = seam.references().all(|r| {
+            r.panel == panel_id && r.edge.as_deref().is_some_and(|e| hole_edges.contains(e))
+        });
+        if !all_inside {
+            return false;
+        }
+        for r in seam.references() {
+            if let Some(e) = r.edge.as_deref() {
+                coverage
+                    .entry(e)
+                    .or_default()
+                    .push([r.range[0].min(r.range[1]), r.range[0].max(r.range[1])]);
+            }
+        }
+    }
+    hole.edges.iter().all(|e| {
+        coverage
+            .get_mut(e.as_str())
+            .is_some_and(|intervals| covers_unit_interval(intervals))
+    })
+}
+
+/// Drill-hole positions (in material metres) for the apexes of a self-sewn dart
+/// hole, backed off into the dart intake by [`DART_DRILL_INSET_M`] (clamped to
+/// 40 % of the dart depth). Empty for non-dart holes.
+pub fn dart_hole_drill_points(
+    template: &GarmentTemplate,
+    panel_id: &str,
+    hole: &Hole,
+) -> Vec<DVec2> {
+    if !is_dart_hole(template, panel_id, hole) {
+        return vec![];
+    }
+    let mut out = vec![];
+    for seam in &template.seams {
+        if template.inactive_seams.contains(&seam.id) {
+            continue;
+        }
+        if let Some((prev, apex, next)) =
+            shared_apex_for_seam(&hole.points, &hole.edges, seam, panel_id)
+            && let Some(drill) = dart_drill_point(apex, prev, next)
+        {
+            out.push(drill);
+        }
+    }
+    out
+}
+
+/// Drill-hole positions (in material metres) for open contour darts on `polygon`
+/// (two consecutive outer edges sewn to each other at a concave shared apex),
+/// backed off into the dart intake by [`DART_DRILL_INSET_M`] (clamped to 40 % of
+/// the dart depth).
+pub fn contour_dart_drill_points(
+    template: &GarmentTemplate,
+    panel_id: &str,
+    polygon: &PolygonPattern,
+) -> Vec<DVec2> {
+    if polygon.validate_outer_structure().is_err() {
+        return vec![];
+    }
+    let mut out = vec![];
+    for seam in &template.seams {
+        if template.inactive_seams.contains(&seam.id) {
+            continue;
+        }
+        if let Some((prev, apex, next)) =
+            shared_apex_for_seam(&polygon.points, &polygon.edges, seam, panel_id)
+            // Only an inward (concave) V on the CCW outer contour is a contour dart.
+            && (apex - prev).perp_dot(next - apex) < -1e-9
+            && let Some(drill) = dart_drill_point(apex, prev, next)
+        {
+            out.push(drill);
+        }
+    }
+    out
+}
+
+/// Every dart apex drill-hole position on `panel` (in material metres), covering
+/// both open contour darts and internal self-sewn dart holes.
+pub fn panel_dart_drill_points(template: &GarmentTemplate, panel: &Panel) -> Vec<DVec2> {
+    let Some(polygon) = &panel.polygon else {
+        return vec![];
+    };
+    let mut out = contour_dart_drill_points(template, &panel.id, polygon);
+    for hole in &polygon.holes {
+        out.extend(dart_hole_drill_points(template, &panel.id, hole));
+    }
+    out
 }
 
 #[cfg(test)]

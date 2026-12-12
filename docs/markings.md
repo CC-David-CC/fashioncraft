@@ -172,9 +172,10 @@ likewise refused.
 - `export::pattern_svg` (the existing unscaled preview) draws the joined cutting contour as a
   dashed orange path and each sewing-line notch as a red marker, with accessible `<title>` text.
 - `export::print_pattern_svg` is the true-scale sheet in millimetres: one panel per page,
-  1 mm = 1 mm, with the stitch line, any cutting line, all holes, the internal lines, the
-  sewing-line notches, the grain line and a **100 mm ruler** that proves the scale. It is written to
-  `patterns-print.svg` beside `patterns.svg` by `write_artifacts`.
+  1 mm = 1 mm, with the stitch line, any cutting line, all real cutout holes, the internal
+  lines (including self-sewn internal darts such as diamond darts), dart apex drill holes,
+  the sewing-line notches, the grain line and a **100 mm ruler** that proves the scale. It is
+  written to `patterns-print.svg` beside `patterns.svg` by `write_artifacts`.
 - Page bounds include the sampled outer contour, every cutting-contour ring and every notch
   marker. A valid long notch therefore expands the sheet instead of being clipped; the marker
   stroke is also kept inside the page.
@@ -210,11 +211,38 @@ Grain lines are printed on every piece of the 1:1 PDF (tiled pages, roll, sheet 
 and the print SVG as a shaft with arrowheads at both ends along the panel's `grain_degrees`, and
 the PDF legend names them.
 
+## Dart production markings
+
+Internal darts (holes whose edges are all sewn to each other within the same panel, such as
+diamond darts) are kept as holes in the simulation mesh so cloth mechanics do not change, but
+in production outputs (DXF-AAMA/ASTM, 1:1 PDF and 1:1 SVG) they are **not** cut out:
+
+- Their stitching outline is emitted as a closed internal line (`layer 8` in DXF, dashed
+  internal line in 1:1 PDF and SVG) rather than a cutout (`layer 11` / cutting contour).
+- Each dart apex receives a drill-hole mark (`layer 13` in DXF, 3 mm circle with crosshair in
+  1:1 PDF and SVG) backed off **`DART_DRILL_INSET_M` = 15 mm** into the dart intake along the
+  dart centerline (clamped to 40 % of the dart depth when a dart is shorter than 37.5 mm).
+- Unsewn holes and holes sewn to external edges or other panels remain physical cutouts.
+
+Open contour darts created by `Command::DartCutSew` inherit the source edge's seam allowance
+on both dart legs (`leg_a`, `leg_b`) as well as the trailing boundary, add one 5 mm slit notch
+per leg **`DART_MOUTH_NOTCH_OFFSET_M` = 2 mm** from the mouth corner, and emit the same 15 mm
+inward apex drill hole in DXF-AAMA/ASTM and 1:1 PDF/SVG. All dart drill holes are derived from
+contour and seam topology at export time without altering serialized document formats.
+
 ## Limits
 
 - The offset is a per-segment offset with miters and explicit bevel fallback, not a Minkowski
   dilation or a straight skeleton. It is exact for convex and gently concave boundaries and
-  refuses the cases it cannot represent; it does not round corners or repair itself.
+  refuses the cases it cannot represent; it does not round corners or repair itself. In
+  particular, cutting an open contour dart on an edge with a seam allowance wide enough to
+  close or exceed the 8× miter cap at the dart apex is refused transactionally rather than
+  approximated, and on an open contour dart with zero seam allowance the 15 mm apex drill hole
+  lies inside the cut-out dart intake rather than inside uncut fabric.
+- Dart apex drill-hole detection matches single-edge full-range self-seams joining adjacent
+  edges at a shared apex (and `is_dart_hole` requires every edge of a hole to be fully covered
+  by seams internal to that hole); partially sewn holes or multi-edge chained dart legs are
+  treated conservatively.
 - The public marking helpers (`cutting_contour`, `named_boundary`, `closed_boundary`,
   `notch_marker`, `validate_markings`) check the outer point/edge structure before indexing it.
   A hand-edited polygon with fewer or more edge names than points, an empty outline or a
@@ -243,10 +271,9 @@ the PDF legend names them.
 
 The workflow wording — per-boundary seam allowance width, notch placement with a 1 mm
 clearance from a segment point, a default notch type, inner-shape versus pattern-outline display,
-and duplicating a notch onto the seam allowance — is consistent with the public CLO / Marvelous
-Designer articles already cited by [essential-authoring-tools.md](essential-authoring-tools.md)
-(*Edit Seam Allowance Properties*, *Notch*) and with the option and validation labels shipped
-with the application, cross-checked against the installed build for wording. No proprietary
+and duplicating a notch onto the seam allowance — follows standard pattern-making conventions
+and the requirements summarized in [essential-authoring-tools.md](essential-authoring-tools.md)
+and [manual-study.md](manual-study.md). No proprietary
 code, resource or garment example was imported; the model, geometry and tests here are
 independently written. The contribution history and the independent reviews of PR #1 and PR #6
 are recorded on the coordination issue and PR.

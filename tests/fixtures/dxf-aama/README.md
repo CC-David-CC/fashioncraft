@@ -1,6 +1,6 @@
 # DXF-AAMA / DXF-ASTM samples
 
-None of these files comes from Marvelous Designer or CLO.
+None of these files comes from a commercial application.
 
 - `handmade-aama.dxf`: written by hand (2026-11-21) from the public descriptions listed in
   `docs/dxf-aama-astm.md`, not by FashionCraft's writer. An AAMA file in millimetres, with no

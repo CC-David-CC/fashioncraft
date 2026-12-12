@@ -3026,7 +3026,9 @@ pub(super) fn chinese(text: &str) -> Option<&'static str> {
         }
         "Number of pleats" => "褶裥数量",
         "Depth" => "深度",
-        "Each pleat takes up twice its depth of fabric" => "每个褶裥占用相当于其深度两倍的面料",
+        "Knife pleats take up twice their depth of fabric; box and inverted box pleats take up four times their depth" => {
+            "刀褶占用其深度两倍的面料；箱式褶和倒箱式褶占用四倍的面料"
+        }
         "Kind" => "类型",
         "Knife" => "刀褶",
         "Box pleat" => "箱式褶",

@@ -122,7 +122,7 @@ exported avatar surface. `None` falls back to `scene.avatar`.
 | Secondary | MDD / PC2 | Legacy avatar deformation caches | Fixed-topology garment caches | Exact frame/time conversion, topology and vertex-order rejection |
 | Secondary | SBSAR | Procedural appearance through a supported runtime/baking route | Baked textures/material settings, not an SBSAR authoring tool | Runtime/distribution evaluation; appearance parameters do not define measured cloth mechanics |
 
-CLO/Marvelous native projects (`.zprj`, `.zpac`, etc.) are **not supported**. Interoperability through documented exchange formats is the first route. Native-format support would require a separate specification and fidelity evaluation, not renaming a JSON file.
+Proprietary third-party native garment project files are **not supported**. Interoperability through documented exchange formats is the first route. Native-format support would require a separate specification and fidelity evaluation, not renaming a JSON file.
 
 ## First adapter contract
 
@@ -133,11 +133,13 @@ CLO/Marvelous native projects (`.zprj`, `.zpac`, etc.) are **not supported**. In
 5. Validate at least a straight rectangle, curved panel, reversed seam, unequal-length/notched seam and multi-piece fixture. For mesh/cache formats add handedness, transforms, UVs, time and topology tests.
 6. Test in a second independent application. Record numerical tolerances and explicit losses. Test importing, exporting and round-tripping separately.
 
-## Sources actually checked
+## Interchange capability notes
 
-- [CLO DXF import/export](https://support.clo3d.com/hc/en-us/articles/115000493067-2D-Pattern-DXF-Import-Export): distinguishes Standard/AAMA/ASTM, units, cutting/sewing lines, notches and grading/rule-file options. These define separate fidelity cases for our future adapters.
-- [CLO AI/PDF patterns](https://support.clo3d.com/hc/en-us/articles/115004273427-2D-Pattern-AI-PDF-Import-Export): vector-pattern exchange with scale and interpretation choices. ClothCraft has neither this importer nor a PDF exporter yet.
-- [CLO glTF/GLB](https://support.clo3d.com/hc/en-us/articles/360051525034-glTF-2-0-GLTF-GLB-File): separates avatar/trim input, output selection, scale, axes, UVs and animation. We will start with static geometry/materials.
-- [Marvelous compatible formats](https://support.marvelousdesigner.com/hc/en-us/articles/47358199862553-Compatible-File-Format): documents different capabilities for OBJ, FBX, Alembic, USD, USDZ, caches and Substance. It is a product capability reference, not a binary format specification.
+Public garment-software documentation (specific sources kept privately by the owner; see [manual-study.md](manual-study.md)) informed the format separation below:
 
-Implementation must consult the applicable normative format specifications and library documentation before coding. The sources above do not justify claiming cross-product project compatibility.
+- **Apparel DXF import/export:** distinguishes Standard/AAMA/ASTM dialects, units, cutting/sewing lines, notches and grading/rule-file options. These define separate fidelity cases for our adapters.
+- **Vector PDF/SVG patterns:** vector-pattern exchange with explicit physical scale and interpretation choices.
+- **glTF/GLB:** separates avatar/trim input, output selection, scale, axes, UVs and animation. Static geometry/materials come first.
+- **3D and cache exchange formats:** distinguishes capabilities across OBJ, FBX, Alembic, USD, USDZ, point caches and material sets; capability summaries are not binary format specifications.
+
+Implementation must consult the applicable normative format specifications and library documentation before coding. These notes do not justify claiming cross-product project compatibility.

@@ -44,7 +44,7 @@ status. This document does not create another task board.
    trademark, model identity, or commercial brand to be reused.
 4. **Unverified or proprietary materials:** do not import. A public screenshot,
    vendored archive, dependency reference, or generated derivative is not a
-   redistribution grant. No restricted CLO3D files, user garments, unlicensed
+   redistribution grant. No restricted third-party project files, user garments, unlicensed
    scans, private datasets, or external solver binaries are part of this task.
 
 ## Proposed transfer candidates (all **not imported** by this audit)

@@ -22,20 +22,20 @@ by an INSERT in a row. Inside each block:
 |---|---|---|
 | 1 | Cut line | Closed POLYLINE: the sewing outline grown by the stored seam allowances, or the outline itself when there are none |
 | 14 | Sew line | Closed POLYLINE: the panel outline, written only when it differs from the cut line |
-| 11 | Internal cutouts | Closed POLYLINE per hole (its cut line); its sew line goes on 14 when the hole has an allowance |
-| 8 | Internal lines | POLYLINE, open or closed |
+| 11 | Internal cutouts | Closed POLYLINE per real cutout hole (its cut line); its sew line goes on 14 when the hole has an allowance. Holes whose edges are all sewn to each other within the same piece (internal darts such as diamond darts) are never written on layer 11 |
+| 8 | Internal lines | POLYLINE, open or closed, including the closed stitching outline of internal self-sewn darts (diamond darts) |
 | 2 / 3 | Turn / curve points | A POINT on every point of the lines above: turn points on every outline point of the panel, curve points on the points sampled along its curves |
 | 4 | Notches | A POINT on the cut line: Z (group 30) its depth, thickness (39) its opening (V notches only), angle (50) the direction it cuts into the piece, degrees counter-clockwise from +X |
 | 7 | Grain line | LINE through the middle of the piece, 60 % of its extent along the grain, drawn in the warp's direction |
-| 13 | Drill holes | A POINT at the centre of every button on the piece |
+| 13 | Drill holes | A POINT at the centre of every button on the piece and at every dart apex (diamond darts and open contour darts), backed off 15 mm into the dart intake (clamped to 40 % of dart depth on short darts) |
 | 8 | Buttonholes | An open two-point POLYLINE along every buttonhole's slit, with the other internal lines |
 | 1 | Piece System Text | `Piece Name:`, `Quantity: R,L`, `Size:` and `Material:` (the fabric's name) |
 | 15 | Annotation | `Category:` when the piece has a cutting category, then the piece's notes, one text each |
 | 6 | Mirror (fold) line | LINE along the straight boundary a piece cut on the fold is placed on |
 
 Layers 6 and 13 are declared in the layer table only by files that use them, so a garment
-without buttons or fold lines is written exactly as before. Zippers, topstitching, piping and
-3D objects are not cutting marks and stay out of the file.
+without buttons, darts or fold lines is written exactly as before. Zippers, topstitching,
+piping and 3D objects are not cutting marks and stay out of the file.
 
 Once in the drawing, on layer 1 below the pieces, the Style System Text: `Style Name:`,
 `Creation Date:` (dd-mm-yyyy) and `Creation Time:` (hh:mm), both in UTC, `Author:`
@@ -66,7 +66,9 @@ The field is written only when it differs from the default (one as drawn, nothin
 older documents load and save unchanged. It is draft data: it is left out of the physics
 comparison and of the saved drape's mesh signature, so changing it never resets the drape. A
 fold boundary that a later edit renames or curves is ignored by the export and shown as missing
-in the inspector; the piece is still drawn and simulated as the half it is.
+in the inspector; unfolding a half piece (`Command::Unfold`) clears `fold_edge` so the unfolded
+whole piece exports no layer 6 mirror line and prints no "on the fold" label. The piece is still
+drawn and simulated as the half it is while folded.
 
 **AAMA and ASTM differ little in what FashionCraft writes.** ASTM files carry the ASTM version
 line and declare the ASTM notch layers 80–83. FashionCraft has only slit and V notches, and both
@@ -212,7 +214,7 @@ The samples are in `tests/fixtures/dxf-aama/`:
   descriptions: grade rule numbers `# n` (including `# -1`) on point layers 1, 8, 11 and 14,
   and repeated rules on layers 1 and 14 without seam allowance.
 
-No sample comes from Marvelous Designer or CLO.
+No sample comes from a commercial application.
 
 ### Checked in LibreCAD
 
@@ -231,8 +233,8 @@ T-shirt opened with:
 
 LibreCAD shows that the files are sound DXF with their blocks, layers and geometry where they
 belong. It knows nothing of apparel, so it says nothing about how a pattern CAD reads
-the notches, the piece texts or the units. **That still needs a pattern CAD:** Gerber, Lectra,
-Optitex or Audaces, which a workshop has. Valentina and Seamly2D write these files but do not
+the notches, the piece texts or the units. **That still needs a commercial pattern CAD**, which a
+workshop has. Valentina and Seamly2D write these files but do not
 open them.
 
 ### Checked in CADCraft
@@ -252,7 +254,7 @@ packaging, not this file.
 
 ## Where each rule comes from
 
-ASTM D6673 is a paid standard and was not consulted. Marvelous Designer and CLO files were not
+ASTM D6673 is a paid standard and was not consulted. Files from commercial garment applications were not
 read either. The rules come from these public descriptions:
 
 - **[DH]** S. Bakker, *ePattern ASTM Standard*, DH Patterns and Fit, 2011–12:
@@ -280,13 +282,13 @@ read either. The rules come from these public descriptions:
   2019): <https://store.astm.org/d6673-10.html>.
 - **[NIST]** NISTIR 5969, which places AAMA's format on the AutoCAD R11/R12 DXF:
   <https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nistir5969.pdf>.
-- **[ezdxf]** Its D6673 writer documentation (release 12, 7-bit ASCII text):
-  <https://ezdxf.readthedocs.io/en/stable/addons/gerber_D6673.html>. The discussion "every
+- **[ezdxf]** Its D6673 writer addon documentation (release 12, 7-bit ASCII text):
+  <https://ezdxf.readthedocs.io/en/stable/addons/>. The discussion "every
   block is a pattern piece", with a real file written in capitals:
   <https://github.com/mozman/ezdxf/discussions/789>.
 - **[forum]** A pattern maker's description of the texts (`Size:`, `Category:`,
   `METRIC (mm)` / `ENGLISH (inch)`, block names `piece_size`):
-  <https://discourse.mcneel.com/t/export-file-for-modaris-lectra-need-dxf-aama-or-astm/9708>.
+  <https://discourse.mcneel.com/t/9708>.
 - **[astm-parser]** An open-source reader's notes (`Piece Name:`, `Size:`, `Sample Size:`,
   `Style Name:`, `Units:`): <https://github.com/ksons/astm-parser/blob/main/docs/opf-spec.md>.
 - **[DXF]** Autodesk's DXF reference for the entity groups (POINT thickness and Z, INSERT scale
@@ -308,5 +310,5 @@ read either. The rules come from these public descriptions:
   no size key, and its graded nests use `Size Name:`. Both are read.
 - **`$INSUNITS` and `$MEASUREMENT`:** written only for general DXF viewers. No apparel source
   mentions them, and the `Units:` text wins when they disagree.
-- **Layer-19 text:** some Lectra/Modaris exports put text on layer 19. It is a vendor habit
+- **Layer-19 text:** some commercial pattern-CAD exports put text on layer 19. It is a vendor habit
   that the sources do not confirm, so it is neither written nor treated specially.

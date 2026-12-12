@@ -2,9 +2,11 @@
 //! segments (a waist, a yoke seam), each with the fold angle that turns the fabric under for
 //! its kind of pleat, and optionally tacks that close each pleat at the segment.
 //!
-//! A pleat of depth `d` hides `2·d` of fabric: two creases `d` apart fold it into a Z, the
-//! outer crease turning the fabric back and the inner one turning it forward again. Laid
-//! flat, the outer crease at `s` lands on the point `s + 2·d`, which is where its tack goes.
+//! A knife pleat of depth `d` hides `2·d` of fabric: two creases `d` apart fold it into a Z,
+//! so laid flat the outer crease at `s` lands on `s + 2·d`, where its tack goes. A box or
+//! inverted box pleat of depth `d` pairs two opposing knife pleats (`c ± d` and `c ± 2·d`):
+//! its central span is `2·d` (twice each lateral span `d`) so it lies flat with `[c - 2·d,
+//! c + 2·d]` meeting and hides `4·d` of fabric.
 use serde::{Deserialize, Serialize};
 
 /// How the pleats fold.
@@ -20,10 +22,12 @@ pub enum PleatKind {
     InvertedBox,
 }
 
-/// Fold angle of an outer crease (the fabric turns away from its front), degrees, as a
-/// line fold's angle (180 is flat).
+/// Fold angle of a front-facing valley crease (above 180° folds away from the solver's
+/// winding normal, i.e. toward the fabric's front), degrees, as a line fold's angle
+/// (180 is flat).
 pub const OUTER_FOLD_DEGREES: f64 = 330.;
-/// Fold angle of an inner crease (the fabric turns back toward its front), degrees.
+/// Fold angle of a front-facing ridge crease (below 180° folds toward the solver's winding
+/// normal, i.e. away from the fabric's front), degrees.
 pub const INNER_FOLD_DEGREES: f64 = 30.;
 /// Crease stiffness, times the fabric's bending.
 pub const PLEAT_FOLD_STRENGTH: f64 = 10.;
@@ -42,9 +46,10 @@ pub struct Crease {
     pub angle: f64,
 }
 
-/// The creases of `count` pleats of `kind`, each hiding `2·depth_m` of fabric, centred at
-/// even steps along a segment `length_m` long, in order along it; and for each pleat the
-/// pair of arclengths a tack joins to close it at the segment.
+/// The creases of `count` pleats of `kind` (each hiding `2·depth_m` for knife pleats and
+/// `4·depth_m` for box and inverted box pleats), centred at even steps along a segment
+/// `length_m` long, in order along it; and for each pleat the pair of arclengths a tack
+/// joins to close it at the segment.
 pub fn layout(
     length_m: f64,
     count: usize,
@@ -82,24 +87,25 @@ pub fn layout(
                 tacks.push([c - 0.5 * d, c + 1.5 * d]);
             }
             PleatKind::Box | PleatKind::InvertedBox => {
-                // The left half folds toward the right, the right half mirrors it.
+                // Four creases with spacings (d, 2d, d) lie flat with c - 2d meeting c + 2d,
+                // consuming 4d of fabric.
                 creases.push(Crease {
-                    at_m: c - 1.5 * d,
+                    at_m: c - 2. * d,
                     angle: outer,
                 });
                 creases.push(Crease {
-                    at_m: c - 0.5 * d,
+                    at_m: c - d,
                     angle: inner,
                 });
                 creases.push(Crease {
-                    at_m: c + 0.5 * d,
+                    at_m: c + d,
                     angle: inner,
                 });
                 creases.push(Crease {
-                    at_m: c + 1.5 * d,
+                    at_m: c + 2. * d,
                     angle: outer,
                 });
-                tacks.push([c - 1.5 * d, c + 1.5 * d]);
+                tacks.push([c - 2. * d, c + 2. * d]);
             }
         }
     }
@@ -157,7 +163,7 @@ mod tests {
                 OUTER_FOLD_DEGREES
             ]
         );
-        assert!((tacks[0][1] - tacks[0][0] - 0.045).abs() < 1e-12);
+        assert!((tacks[0][1] - tacks[0][0] - 0.06).abs() < 1e-12);
         let (inverted, _) = layout(0.4, 2, 0.015, PleatKind::InvertedBox).unwrap();
         for (b, i) in boxed.iter().zip(&inverted) {
             assert_eq!(b.at_m, i.at_m);
@@ -171,5 +177,46 @@ mod tests {
         assert!(layout(0.5, 0, 0.02, PleatKind::Knife).is_err());
         assert!(layout(0.5, 2, 0.001, PleatKind::Knife).is_err());
         assert!(layout(0.05, 1, 0.02, PleatKind::Box).is_err());
+    }
+
+    #[test]
+    fn box_and_inverted_box_pleats_have_central_gap_twice_lateral_and_consume_four_depths() {
+        for kind in [PleatKind::Box, PleatKind::InvertedBox] {
+            for (length, count, depth) in [(0.4, 2, 0.015), (0.6, 3, 0.02), (0.5, 1, 0.025)] {
+                let (creases, tacks) = layout(length, count, depth, kind).unwrap();
+                assert_eq!(creases.len(), count * 4);
+                assert_eq!(tacks.len(), count);
+                for k in 0..count {
+                    let c = &creases[4 * k..4 * (k + 1)];
+                    let left_gap = c[1].at_m - c[0].at_m;
+                    let center_gap = c[2].at_m - c[1].at_m;
+                    let right_gap = c[3].at_m - c[2].at_m;
+                    assert!(
+                        (left_gap - depth).abs() < 1e-12,
+                        "{kind:?} left gap {left_gap} != {depth}"
+                    );
+                    assert!(
+                        (right_gap - depth).abs() < 1e-12,
+                        "{kind:?} right gap {right_gap} != {depth}"
+                    );
+                    assert!(
+                        (center_gap - 2. * left_gap).abs() < 1e-12,
+                        "{kind:?} center gap {center_gap} != 2 * {left_gap}"
+                    );
+                    assert!(
+                        (center_gap - 2. * right_gap).abs() < 1e-12,
+                        "{kind:?} center gap {center_gap} != 2 * {right_gap}"
+                    );
+                    let consumption = tacks[k][1] - tacks[k][0];
+                    assert!(
+                        (consumption - 4. * depth).abs() < 1e-12,
+                        "{kind:?} consumption {consumption} != {}",
+                        4. * depth
+                    );
+                    assert!((tacks[k][0] - c[0].at_m).abs() < 1e-12);
+                    assert!((tacks[k][1] - c[3].at_m).abs() < 1e-12);
+                }
+            }
+        }
     }
 }

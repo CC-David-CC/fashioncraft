@@ -4595,8 +4595,8 @@ fn spanish(text: &str) -> Option<&'static str> {
         }
         "Number of pleats" => "Número de pliegues",
         "Depth" => "Profundidad",
-        "Each pleat takes up twice its depth of fabric" => {
-            "Cada pliegue recoge el doble de su profundidad de tela"
+        "Knife pleats take up twice their depth of fabric; box and inverted box pleats take up four times their depth" => {
+            "Los pliegues planos recogen el doble de su profundidad de tela; los encontrados y encontrados invertidos, cuatro veces"
         }
         "Kind" => "Tipo",
         "Knife" => "Plano",

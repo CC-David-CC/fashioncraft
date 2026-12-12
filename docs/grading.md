@@ -33,7 +33,9 @@ files, which load and save exactly as before) holds:
 - **Size groups.** Each has sizes from smallest to largest, a base size and the size on show.
   Sizes have stable ids (`s1`, `s2`…), so renaming one keeps its rules. A size can be hidden
   (kept, but left out of the selector, the review and the export); the base size and the size
-  on show cannot be. A panel follows the first group unless it is assigned to another.
+  on show cannot be. A panel follows the first group unless it is assigned to another. Removing a
+  size affects only panels in that group and spells out stepped rules before removing an
+  interior size so every remaining size across all groups keeps its exact geometry.
 - **Grade rules, per panel.** A contour point is named by the boundary that starts at it, the
   same stable name seams, notches and allowances use. A rule gives the point's growth from the
   base size in each size, as X/Y in the panel's material frame (millimetres in the interface,
@@ -73,11 +75,12 @@ rules when it is needed (`grading::apply`). Rule edits are ordinary undoable edi
 ## The size on show
 
 The board always edits the base size: dragging a point changes the pattern, and every size
-follows. The size on show is what **compiles**: `GarmentTemplate::compile` grades the template
-into the sizes on show first, so the 3D view, the simulation, the 3D exports and every edit's
-validation see that size. Picking a size is a view, not an edit: it does not enter the undo
-history, and undo keeps the size on show (`apply::keep_shown_sizes`). A rule change in a size
-that is not on show is draft data: it does not stop or reset the simulation.
+follows. The size on show is what **compiles** and **prints at 1:1**: `GarmentTemplate::compile`
+and 1:1 PDF/SVG printing grade the template into the sizes on show first, so the 3D view, the
+simulation, the 3D exports, the 1:1 pattern print (with each piece labelled by its size) and
+every edit's validation see that size. Picking a size is a view, not an edit: it does not enter
+the undo history, and undo keeps the size on show (`apply::keep_shown_sizes`). A rule change in
+a size that is not on show is draft data: it does not stop or reset the simulation.
 
 Material coordinates start at zero, so a size that grows past the base's left or top edge is
 moved over in the compiled garment, and its placement moved back by the same amount: the cloth
@@ -229,9 +232,8 @@ from the writer.
   grade reference lines, grade points and their `# <ID>` texts, the rule table's syntax and an
   example table, graded nests.
   <https://dorthehansen.com/wp-content/uploads/2014/10/ePattern-ASTM-Standard.pdf>
-- Grafis help, *Export formats and their characteristics*: the base size in the DXF, the other
-  sizes as a rule table in a separate `.RUL` file.
-  <https://help.grafis.de/en-gb/Content/ExportIImport/Exportformate_und_deren_Besonderheiten.htm>
+- Public pattern-CAD export format documentation (specific source kept privately by the owner):
+  the base size in the DXF, the other sizes as a rule table in a separate `.RUL` file.
 - K. Hormann, M. S. Floater, *Mean value coordinates for arbitrary planar polygons*, ACM
   Transactions on Graphics 25(4), 2006.
 
@@ -250,6 +252,12 @@ code were read.
 - A notch's rule follows its place in the base size: moving the notch drops the rule.
 - Curve rules move both control points alike; a curve that changes shape unevenly between sizes
   needs a corner (a point) in between.
+- Graphic grading rules are keyed by graphic placement id rather than panel id, so
+  `Grading::remove_size` only removes a size id from graphic rules directly when no other group
+  still uses that id; calling `Grading::sanitize(&template)` (as the UI does) prunes stale
+  graphic entries per panel group.
+- 1:1 printing outputs one size per group at a time (the active size or explicit override), not
+  a nested multi-size sheet.
 
 ## Tests
 

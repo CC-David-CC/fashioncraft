@@ -181,6 +181,11 @@ pub fn piece(
         widths,
     } = outline(polygon).map_err(fail)?;
     let contour = polygon.cutting_contour().map_err(fail)?;
+    let dart_holes: Vec<bool> = polygon
+        .holes
+        .iter()
+        .map(|hole| markings::is_dart_hole(template, &panel.id, hole))
+        .collect();
     let mut cutouts = vec![];
     let mut cutout_sews = vec![];
     match &contour {
@@ -188,7 +193,18 @@ pub fn piece(
             let flags = cut_turns(&sew, &turns, &widths, &contour.outer);
             piece.cut = out_ring(&contour.outer, &flags);
             piece.sew = Some(out_ring(&sew, &turns));
-            for (hole, cut) in polygon.holes.iter().zip(&contour.holes) {
+            for ((hole, cut), &is_dart) in polygon.holes.iter().zip(&contour.holes).zip(&dart_holes)
+            {
+                if is_dart {
+                    // Self-sewn dart holes (e.g. diamond darts) are marked as closed
+                    // internal stitching lines on layer 8, never cut out on layer 11.
+                    piece.internal.push(Line {
+                        points: hole.points.iter().map(|p| out(*p)).collect(),
+                        turns: vec![true; hole.points.len()],
+                        closed: true,
+                    });
+                    continue;
+                }
                 let all = vec![true; hole.points.len()];
                 if cut == &hole.points {
                     cutouts.push(out_ring(&hole.points, &all));
@@ -203,13 +219,24 @@ pub fn piece(
         }
         None => {
             piece.cut = out_ring(&sew, &turns);
-            for hole in &polygon.holes {
+            for (hole, &is_dart) in polygon.holes.iter().zip(&dart_holes) {
+                if is_dart {
+                    piece.internal.push(Line {
+                        points: hole.points.iter().map(|p| out(*p)).collect(),
+                        turns: vec![true; hole.points.len()],
+                        closed: true,
+                    });
+                    continue;
+                }
                 cutouts.push(out_ring(&hole.points, &vec![true; hole.points.len()]));
             }
         }
     }
     piece.cutouts = cutouts;
     piece.cutout_sews = cutout_sews;
+    for drill in markings::panel_dart_drill_points(template, panel) {
+        piece.drill_holes.push(out(drill));
+    }
     for line in &polygon.lines {
         let mut samples = line.samples().map_err(fail)?;
         if line.closed {

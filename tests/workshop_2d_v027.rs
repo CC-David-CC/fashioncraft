@@ -1056,6 +1056,7 @@ fn print_pdf_and_svg_include_grain_line_and_arrowheads_aligned_to_panel_grain_de
             cover: false,
             measured_check_mm: [98.0, 100.0],
             language: PrintLanguage::English,
+            size: None,
         },
     )
     .unwrap();
