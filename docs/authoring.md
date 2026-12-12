@@ -44,11 +44,18 @@ stiffness, ease, strength, fold and active state. Both parts keep equal lengths;
 the other side's stretch facing the mouth (as long as the intake) is left
 unsewn. A seam with a tear or zipper, or a notch in or within 1 mm of the
 mouth, refuses the dart. Notches, the allowance, length points of measure and
-grade rules move to the boundary after the mouth; the three new points grow as
+grade rules move to the boundary after the mouth; both dart legs (`leg_a`, `leg_b`)
+also inherit the source boundary's seam allowance and receive matching 5 mm slit
+notches 2 mm from the mouth corners, while production exports (DXF-AAMA/ASTM and
+1:1 PDF/SVG) place an apex drill hole 15 mm into the dart intake (clamped to 40 %
+of dart depth on short darts). The three new points grow as
 the boundary does in every size. The inspector's dart dialog still offers only
 unsewn boundaries. The numeric
 preview does not certify that the apex or legs fit inside a concave panel:
 Apply performs that whole-contour validation. No mesh is compiled per repaint.
+Unfolding a half piece across a straight boundary (`Command::Unfold`) clears
+`cutting.fold_edge` on the resulting whole piece so neither 1:1 prints nor
+DXF exports keep an "on the fold" mark or mirror line.
 
 ### Numeric point construction
 

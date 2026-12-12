@@ -27,7 +27,13 @@ shop.
   that meets another page**, named after that page. Trim along the frames, butt the pages so the
   triangles with the same names make diamonds, and tape them.
 - The lines: the sewing line solid black, the cutting line (with the seam allowance) dashed red,
-  notches red, internal lines dashed grey, and the 100 mm calibration ruler.
+  notches red, internal lines (including self-sewn internal darts such as diamond darts, which
+  are never printed as cutouts) dashed grey, dart apex drill holes (backed off 15 mm into the
+  dart intake, clamped to 40 % of dart depth on short darts) as 3 mm grey circles with
+  crosshairs, and the 100 mm calibration ruler.
+- Piece labels omit `"on the fold"` once a half piece is unfolded (`Command::Unfold` clears
+  `cutting.fold_edge`), and ignore any stale fold boundary that no longer matches a straight
+  outline edge.
 - The PDF asks readers not to scale it (`/PrintScaling /None` in its viewer preferences), so a
   reader does not shrink the pages to its printable area by default. Choosing "Fit to page"
   still would: the instructions say not to.

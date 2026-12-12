@@ -1288,6 +1288,8 @@ pub(super) fn unfold(
     template.line_folds.extend(folds);
     let mut piece = source.clone();
     piece.polygon = Some(whole);
+    // An unfolded piece is now whole and must no longer be marked cut on the fold.
+    piece.cutting.fold_edge = None;
     let lo = outline_low(&piece);
     normalize(&mut piece);
     template.panels[index] = piece;

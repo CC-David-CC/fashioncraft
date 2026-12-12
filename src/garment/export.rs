@@ -313,6 +313,11 @@ fn print_pattern_svg_validated(template: &GarmentTemplate) -> Result<String, Str
         y += LABEL_MM;
         write!(out, "<g data-panel=\"{}\" transform=\"translate({:.3} {:.3})\">\n<path data-role=\"sewing-outline\" d=\"", xml(&panel.id), MARGIN_MM - min.x, y - min.y).unwrap();
         if let Some(polygon) = &panel.polygon {
+            let dart_holes: Vec<bool> = polygon
+                .holes
+                .iter()
+                .map(|hole| super::markings::is_dart_hole(template, &panel.id, hole))
+                .collect();
             // Each Bézier boundary is sampled in material metres. The first
             // point of the following edge repeats the previous endpoint.
             for i in 0..polygon.edges.len() {
@@ -332,7 +337,10 @@ fn print_pattern_svg_validated(template: &GarmentTemplate) -> Result<String, Str
                 }
             }
             out.push_str("Z ");
-            for hole in &polygon.holes {
+            for (hole, &is_dart) in polygon.holes.iter().zip(&dart_holes) {
+                if is_dart {
+                    continue;
+                }
                 for (j, p) in hole.points.iter().enumerate() {
                     write!(
                         out,
@@ -356,13 +364,24 @@ fn print_pattern_svg_validated(template: &GarmentTemplate) -> Result<String, Str
             "\" fill=\"none\" stroke=\"black\" stroke-width=\"0.3\" fill-rule=\"evenodd\"/>\n",
         );
         if let Some(polygon) = &panel.polygon {
+            let dart_holes: Vec<bool> = polygon
+                .holes
+                .iter()
+                .map(|hole| super::markings::is_dart_hole(template, &panel.id, hole))
+                .collect();
             if let Some(contour) = polygon.cutting_contour()? {
                 write!(
                     out,
                     "<path data-role=\"cutting-contour\" fill-rule=\"evenodd\" d=\""
                 )
                 .unwrap();
-                for ring in std::iter::once(&contour.outer).chain(contour.holes.iter()) {
+                let hole_rings = contour
+                    .holes
+                    .iter()
+                    .zip(&dart_holes)
+                    .filter(|(_, is_dart)| !**is_dart)
+                    .map(|(ring, _)| ring);
+                for ring in std::iter::once(&contour.outer).chain(hole_rings) {
                     for (j, p) in ring.iter().enumerate() {
                         write!(
                             out,
@@ -387,12 +406,36 @@ fn print_pattern_svg_validated(template: &GarmentTemplate) -> Result<String, Str
                     writeln!(out,"\" fill=\"none\" stroke=\"#c62828\" stroke-width=\"0.3\"><title>notch {} · {}</title></polyline>",i + 1,xml(edge)).unwrap();
                 }
             }
+            for (hole, &is_dart) in polygon.holes.iter().zip(&dart_holes) {
+                if !is_dart {
+                    continue;
+                }
+                write!(out, "<polygon data-role=\"internal-line\" points=\"").unwrap();
+                for p in &hole.points {
+                    write!(out, "{:.3},{:.3} ", p.x * 1000.0, p.y * 1000.0).unwrap();
+                }
+                writeln!(
+                    out,
+                    "\" fill=\"none\" stroke=\"#555\" stroke-width=\"0.3\" stroke-dasharray=\"2 2\"><title>dart</title></polygon>"
+                )
+                .unwrap();
+            }
             for line in &polygon.lines {
                 write!(out, "<polyline data-role=\"internal-line\" points=\"").unwrap();
                 for p in line.samples()? {
                     write!(out, "{:.3},{:.3} ", p.x * 1000.0, p.y * 1000.0).unwrap();
                 }
                 writeln!(out,"\" fill=\"none\" stroke=\"#555\" stroke-width=\"0.3\" stroke-dasharray=\"2 2\"><title>{}</title></polyline>",xml(&line.id)).unwrap();
+            }
+            for drill in super::markings::panel_dart_drill_points(template, panel) {
+                let (cx, cy) = (drill.x * 1000.0, drill.y * 1000.0);
+                writeln!(
+                    out,
+                    "<g data-role=\"drill-hole\" stroke=\"#555\" stroke-width=\"0.3\" fill=\"none\"><title>Drill hole</title><circle cx=\"{cx:.3}\" cy=\"{cy:.3}\" r=\"1.500\"/><path d=\"M {:.3} {cy:.3} h 4.000 M {cx:.3} {:.3} v 4.000\"/></g>",
+                    cx - 2.0,
+                    cy - 2.0
+                )
+                .unwrap();
             }
         }
         let outline_m = if let Some(polygon) = &panel.polygon {

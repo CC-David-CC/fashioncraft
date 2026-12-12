@@ -4,7 +4,7 @@ use crate::{
     garment::{
         CompiledGarment, GarmentTemplate, curves,
         grading::apply as apply_grading,
-        markings::{self, CornerTreatment, Notch},
+        markings::{self, CornerTreatment, Notch, NotchKind},
         meshing::MeshingSettings,
         polygon::PolygonPattern,
         seam::{
@@ -4894,10 +4894,33 @@ pub fn apply(source: &GarmentTemplate, command: Command) -> Result<Edit, String>
                     }
                 }
             }
-            // The boundary after the mouth is the same sewing line as the one before it.
+            // Both dart legs and the boundary after the mouth inherit the source edge's
+            // seam allowance so the cutting contour keeps the allowance along both legs.
             if let Some(width) = polygon.seam_allowances.get(&edge).copied() {
+                polygon.seam_allowances.insert(first.clone(), width);
+                polygon.seam_allowances.insert(second.clone(), width);
                 polygon.seam_allowances.insert(trailing.clone(), width);
             }
+            // Place matching slit notches near the dart mouth on both dart legs, offset
+            // `DART_MOUTH_NOTCH_OFFSET_M` (2 mm) from each mouth corner along the leg.
+            let leg_length = left.distance(apex);
+            let mouth_t = markings::DART_MOUTH_NOTCH_OFFSET_M / leg_length;
+            polygon.notches.insert(
+                first.clone(),
+                vec![Notch::new(
+                    mouth_t,
+                    markings::DART_MOUTH_NOTCH_LENGTH_M,
+                    NotchKind::Slit,
+                )],
+            );
+            polygon.notches.insert(
+                second.clone(),
+                vec![Notch::new(
+                    1. - mouth_t,
+                    markings::DART_MOUTH_NOTCH_LENGTH_M,
+                    NotchKind::Slit,
+                )],
+            );
             polygon.points.splice((i + 1)..(i + 1), [left, apex, right]);
             polygon.edges.splice(
                 (i + 1)..(i + 1),
