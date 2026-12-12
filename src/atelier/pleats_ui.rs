@@ -77,7 +77,7 @@ impl Atelier {
                             .speed(0.5)
                             .suffix(" mm"),
                     )
-                    .on_hover_text(t("Each pleat takes up twice its depth of fabric"));
+                    .on_hover_text(t("Knife pleats take up twice their depth of fabric; box and inverted box pleats take up four times their depth"));
                     ui.end_row();
                     ui.label(t("Kind"));
                     ui.horizontal(|ui| {
