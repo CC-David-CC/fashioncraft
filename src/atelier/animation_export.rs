@@ -806,12 +806,15 @@ impl Atelier {
                 i18n::Language::English | i18n::Language::Chinese => PrintLanguage::English,
                 i18n::Language::Spanish => PrintLanguage::Spanish,
             },
+            // Print each group's active size (or its base size when none is active).
+            size: None,
         }
     }
 
     /// Save the printer check page for the paper chosen.
     fn save_printer_check(&mut self) {
         let options = self.print_options();
+        let (paper, language) = (options.paper, options.language);
         let dialog = AsyncFileDialog::new()
             .add_filter("PDF", &["pdf"])
             .set_file_name("printer-check.pdf");
@@ -820,10 +823,7 @@ impl Atelier {
                 return;
             };
             let path = dedup_save_extension(&path, &["pdf"]);
-            let bytes = fashioncraft::garment::print_pdf::printer_check_pdf(
-                options.paper,
-                options.language,
-            );
+            let bytes = fashioncraft::garment::print_pdf::printer_check_pdf(paper, language);
             atelier.status = match std::fs::write(&path, bytes) {
                 Ok(()) => format!(
                     "{} {}",

@@ -28,6 +28,11 @@ shop.
   triangles with the same names make diamonds, and tape them.
 - The lines: the sewing line solid black, the cutting line (with the seam allowance) dashed red,
   notches red, internal lines dashed grey, and the 100 mm calibration ruler.
+- **Graded sizes:** when the garment is graded, the 1:1 PDF and SVG print each piece in its size
+  group's active size (or its base size when no active size is set, or the explicit
+  `PrintOptions::size` override), and every piece label (plus the cover page subtitle) names its
+  size (e.g. `Size L` / `Talla L`, or `Size M (base)` / `Talla M (base)` for the base size).
+  Ungraded garments keep their plain labels without a size tag.
 - The PDF asks readers not to scale it (`/PrintScaling /None` in its viewer preferences), so a
   reader does not shrink the pages to its printable area by default. Choosing "Fit to page"
   still would: the instructions say not to.
@@ -42,5 +47,14 @@ instructions says so. The correction is kept per paper in the preferences; a mea
 more than 10 % is refused, because such a print is not at 100 %.
 
 The words on the print follow the interface language (English or Spanish).
+
+## Limits
+
+- Prints one size per group per file (the active size, or the requested `PrintOptions::size`),
+  not a multi-size nested print sheet.
+- The PDF uses built-in Latin Helvetica fonts, so the Simplified Chinese interface prints in
+  English and non-WinAnsi characters are replaced with `?`.
+- The single-sheet SVG (`export::print_pattern_svg`) has no page tiling, printer correction or
+  Spanish localization.
 
 Code: `src/garment/print_pdf.rs`; tests: `tests/print_pdf.rs`.

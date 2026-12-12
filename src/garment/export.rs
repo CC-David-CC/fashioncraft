@@ -200,6 +200,74 @@ pub(crate) struct PrintLayout {
     pub pieces: Vec<(DVec2, DVec2)>,
 }
 
+/// Resolve a template into the size(s) to print and each piece's display size label.
+///
+/// - When `template.grading` is present:
+///   - If `requested_size` is `Some(req)` (non-empty), each group containing a size with matching
+///     id or case-insensitive name prints in that size (returning an error if no group matches);
+///     any other group keeps its active size.
+///   - Otherwise every group prints in its active size (its base size when none is active).
+///   - Each piece's label is `"<name>"` for non-base sizes and `"<name> (base)"` for base sizes.
+/// - When `template.grading` is absent:
+///   - Prints `template` as-is; each piece gets `requested_size` (if non-empty) or `None`.
+pub(crate) fn resolve_for_print<'a>(
+    template: &'a GarmentTemplate,
+    requested_size: Option<&str>,
+) -> Result<(std::borrow::Cow<'a, GarmentTemplate>, Vec<Option<String>>), String> {
+    let requested = requested_size.map(str::trim).filter(|s| !s.is_empty());
+    let Some(grading) = &template.grading else {
+        let label = requested.map(str::to_string);
+        return Ok((
+            std::borrow::Cow::Borrowed(template),
+            vec![label; template.panels.len()],
+        ));
+    };
+    grading.validate()?;
+    let mut sizes = grading.active_sizes();
+    if let Some(req) = requested {
+        let mut matched = false;
+        for group in &grading.groups {
+            if let Some(found) = group
+                .sizes
+                .iter()
+                .find(|s| s.id == req || s.name.eq_ignore_ascii_case(req))
+            {
+                sizes.insert(group.id.clone(), found.id.clone());
+                matched = true;
+            }
+        }
+        if !matched {
+            return Err(format!("No size {req}"));
+        }
+    }
+    let labels = template
+        .panels
+        .iter()
+        .map(|panel| {
+            let group = grading.group_of(&panel.id)?;
+            let size_id = sizes
+                .get(&group.id)
+                .map(String::as_str)
+                .unwrap_or_else(|| group.active());
+            let name = group.name_of(size_id);
+            Some(if group.is_base(size_id) {
+                format!("{name} (base)")
+            } else {
+                name.to_string()
+            })
+        })
+        .collect();
+    let needs_grading = sizes
+        .iter()
+        .any(|(gid, sid)| grading.group(gid).is_some_and(|g| !g.is_base(sid)));
+    let printed = if needs_grading {
+        std::borrow::Cow::Owned(super::grading::apply::template_in_sizes(template, &sizes)?)
+    } else {
+        std::borrow::Cow::Borrowed(template)
+    };
+    Ok((printed, labels))
+}
+
 /// The 1:1 print sheet's layout; call only after compiling `template` successfully.
 pub(crate) fn print_layout(template: &GarmentTemplate) -> Result<PrintLayout, String> {
     if template.panels.is_empty() {
@@ -209,35 +277,41 @@ pub(crate) fn print_layout(template: &GarmentTemplate) -> Result<PrintLayout, St
     let mut height_mm = MARGIN_MM;
     let mut bounds = Vec::with_capacity(template.panels.len());
     for panel in &template.panels {
-        let mut min = DVec2::ZERO;
-        let mut max = DVec2::new(panel.pattern.width, panel.pattern.height);
-        if !max.is_finite() || max.min_element() <= 0.0 || max.max_element() > 100.0 {
+        let declared = DVec2::new(panel.pattern.width, panel.pattern.height);
+        if !declared.is_finite() || declared.min_element() <= 0.0 || declared.max_element() > 100.0
+        {
             return Err(format!(
                 "Invalid printable dimensions for panel {}",
                 panel.id
             ));
         }
         // Control handles may extend a valid curve beyond the declared corner
-        // bounds. Include the sampled contour, the joined cutting line and the
-        // notch markers so export never clips a valid marking.
-        if let Some(polygon) = &panel.polygon {
-            for point in polygon.outer_points()? {
-                min = min.min(point);
-                max = max.max(point);
+        // bounds, and graded smaller sizes may sit inside them. Compute exact
+        // bounds from the sampled contour, cutting line and notch markers.
+        let (mut min, mut max) = if let Some(polygon) = &panel.polygon {
+            let outer = polygon.outer_points()?;
+            let (mut lo, mut hi) = if outer.is_empty() {
+                (DVec2::ZERO, declared)
+            } else {
+                (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY))
+            };
+            for point in outer {
+                lo = lo.min(point);
+                hi = hi.max(point);
             }
             if let Some(contour) = polygon.cutting_contour()? {
                 for ring in std::iter::once(&contour.outer).chain(contour.holes.iter()) {
                     for point in ring {
-                        min = min.min(*point);
-                        max = max.max(*point);
+                        lo = lo.min(*point);
+                        hi = hi.max(*point);
                     }
                 }
             }
             for (edge, notches) in &polygon.notches {
                 for notch in notches {
                     for point in polygon.notch_marker(edge, notch)? {
-                        min = min.min(point);
-                        max = max.max(point);
+                        lo = lo.min(point);
+                        hi = hi.max(point);
                     }
                 }
             }
@@ -245,9 +319,16 @@ pub(crate) fn print_layout(template: &GarmentTemplate) -> Result<PrintLayout, St
                 // Keep the 0.3 mm marking strokes inside the page even when a
                 // marker lies exactly on the computed extent.
                 let pad = DVec2::splat(0.0005);
-                min -= pad;
-                max += pad;
+                lo -= pad;
+                hi += pad;
             }
+            (lo, hi)
+        } else {
+            (DVec2::ZERO, declared)
+        };
+        if !min.is_finite() || !max.is_finite() {
+            min = DVec2::ZERO;
+            max = declared;
         }
         let size = (max - min) * 1000.0;
         let (w, h) = (size.x, size.y);
@@ -284,13 +365,17 @@ pub(crate) fn print_layout(template: &GarmentTemplate) -> Result<PrintLayout, St
 /// the sewing-line notch markers. This remains a single sheet: page tiling and
 /// printer scaling are deliberately outside this export's scope.
 pub fn print_pattern_svg(template: &GarmentTemplate) -> Result<String, String> {
-    template.compile()?;
-    print_pattern_svg_validated(template)
+    let (printed, panel_sizes) = resolve_for_print(template, None)?;
+    printed.compile()?;
+    print_pattern_svg_validated(&printed, &panel_sizes)
 }
 
 // Call only after compiling this template successfully. Artifact export shares
 // that validation with its JSON output instead of triangulating twice.
-fn print_pattern_svg_validated(template: &GarmentTemplate) -> Result<String, String> {
+fn print_pattern_svg_validated(
+    template: &GarmentTemplate,
+    panel_sizes: &[Option<String>],
+) -> Result<String, String> {
     let PrintLayout {
         width_mm,
         height_mm,
@@ -301,11 +386,20 @@ fn print_pattern_svg_validated(template: &GarmentTemplate) -> Result<String, Str
         xml(&template.name)
     );
     let mut y = MARGIN_MM;
-    for (panel, (min, size)) in template.panels.iter().zip(bounds) {
+    for ((panel, (min, size)), panel_size) in template
+        .panels
+        .iter()
+        .zip(bounds)
+        .zip(panel_sizes.iter().chain(std::iter::repeat(&None)))
+    {
         let (w, h) = (size.x, size.y);
+        let size_suffix = match panel_size.as_deref() {
+            Some(s) if !s.is_empty() => format!(" · Size {}", xml(s)),
+            _ => String::new(),
+        };
         writeln!(
             out,
-            "<text x=\"{MARGIN_MM:.3}\" y=\"{:.3}\" font-family=\"sans-serif\" font-size=\"5\" fill=\"black\">{} — {} ({w:.1} × {h:.1} mm)</text>",
+            "<text x=\"{MARGIN_MM:.3}\" y=\"{:.3}\" font-family=\"sans-serif\" font-size=\"5\" fill=\"black\">{} — {} ({w:.1} × {h:.1} mm){size_suffix}</text>",
             y + 5.0,
             xml(&panel.id),
             xml(&panel.name)
@@ -462,7 +556,8 @@ pub fn write_artifacts(
     // replaced. A geometry/serialization failure must not leave mixed exports.
     // Filesystem failures during the writes below are not directory-atomic.
     template.compile()?;
-    let physical_svg = print_pattern_svg_validated(template)?;
+    let (printed, panel_sizes) = resolve_for_print(template, None)?;
+    let physical_svg = print_pattern_svg_validated(&printed, &panel_sizes)?;
     let guides = grain_guides_obj(template, garment, state)?;
     let fibers = serde_json::to_string_pretty(&garment.fiber_frames(&state.x))?;
     let template_json = serde_json::to_string_pretty(template)?;
