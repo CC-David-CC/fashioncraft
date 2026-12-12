@@ -743,6 +743,27 @@ fn dxf_with_its_rule_table_comes_back_graded() {
     let mut worst_corner: f64 = 0.;
     let mut base_gap: f64 = 0.;
     for (k, panel) in ["front", "back"].iter().enumerate() {
+        let base_poly_a = polygon(&t, panel);
+        let base_poly_b = polygon(&imported, &ids[k]);
+        let lo = |p: &[DVec2]| p.iter().fold(DVec2::splat(f64::INFINITY), |m, q| m.min(*q));
+        let shift = lo(&outline(base_poly_a)) - lo(&outline(base_poly_b));
+        // Mandatory grade-point splits add boundary endpoints along graded curves, so match
+        // each original corner of `base_poly_a` to its corresponding vertex in `base_poly_b`.
+        let corner_indices: Vec<usize> = base_poly_a
+            .points
+            .iter()
+            .map(|p| {
+                base_poly_b
+                    .points
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, x), (_, y)| {
+                        p.distance(**x + shift).total_cmp(&p.distance(**y + shift))
+                    })
+                    .map(|(idx, _)| idx)
+                    .unwrap()
+            })
+            .collect();
         for (size, back_size) in group.sizes.iter().zip(&back_group.sizes) {
             let a = apply::panel_in_size(&t, panel, &size.id)
                 .unwrap()
@@ -752,18 +773,13 @@ fn dxf_with_its_rule_table_comes_back_graded() {
                 .unwrap()
                 .unwrap()
                 .polygon;
-            // The import puts the piece's corner at the origin: compare in each one's frame.
-            let lo = |p: &[DVec2]| p.iter().fold(DVec2::splat(f64::INFINITY), |m, q| m.min(*q));
-            let base_a = outline(polygon(&t, panel));
-            let base_b = outline(polygon(&imported, &ids[k]));
-            let shift = lo(&base_a) - lo(&base_b);
             let moved: Vec<DVec2> = outline(&b).iter().map(|p| *p + shift).collect();
             let d = gap(&outline(&a), &moved).max(gap(&moved, &outline(&a)));
             if group.is_base(&size.id) {
                 base_gap = base_gap.max(d);
             }
-            for (p, q) in a.points.iter().zip(&b.points) {
-                worst_corner = worst_corner.max(p.distance(*q + shift));
+            for (p, &j) in a.points.iter().zip(&corner_indices) {
+                worst_corner = worst_corner.max(p.distance(b.points[j] + shift));
             }
             worst = worst.max(d);
             for (edge, list) in &a.notches {
@@ -1089,10 +1105,25 @@ fn graded_garment_with_long_name_exports_and_reimports() {
     let orig_group = &t.grading.as_ref().unwrap().groups[0];
     let back_group = &g.groups[0];
     for (k, panel) in ["front", "back"].iter().enumerate() {
-        let base_a = outline(polygon(&t, panel));
-        let base_b = outline(polygon(&imported, &ids[k]));
+        let base_poly_a = polygon(&t, panel);
+        let base_poly_b = polygon(&imported, &ids[k]);
         let lo = |p: &[DVec2]| p.iter().fold(DVec2::splat(f64::INFINITY), |m, q| m.min(*q));
-        let shift = lo(&base_a) - lo(&base_b);
+        let shift = lo(&outline(base_poly_a)) - lo(&outline(base_poly_b));
+        let corner_indices: Vec<usize> = base_poly_a
+            .points
+            .iter()
+            .map(|p| {
+                base_poly_b
+                    .points
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, x), (_, y)| {
+                        p.distance(**x + shift).total_cmp(&p.distance(**y + shift))
+                    })
+                    .map(|(idx, _)| idx)
+                    .unwrap()
+            })
+            .collect();
         for (sa, sb) in orig_group.sizes.iter().zip(&back_group.sizes) {
             let pa = apply::panel_in_size(&t, panel, &sa.id)
                 .unwrap()
@@ -1102,8 +1133,8 @@ fn graded_garment_with_long_name_exports_and_reimports() {
                 .unwrap()
                 .unwrap()
                 .polygon;
-            for (p, q) in pa.points.iter().zip(&pb.points) {
-                let d = p.distance(*q + shift);
+            for (p, &j) in pa.points.iter().zip(&corner_indices) {
+                let d = p.distance(pb.points[j] + shift);
                 assert!(
                     d <= 0.05 * MM,
                     "{panel} size {} corner drifted {:.4} mm",
@@ -1410,10 +1441,25 @@ fn exported_grade_rule_numbers_sit_on_their_point_layer_not_layer_5() {
     let orig_group = &t.grading.as_ref().unwrap().groups[0];
     let back_group = &imported.grading.as_ref().unwrap().groups[0];
     for (k, panel) in ["front", "back"].iter().enumerate() {
-        let base_a = outline(polygon(&t, panel));
-        let base_b = outline(polygon(&imported, &ids[k]));
+        let base_poly_a = polygon(&t, panel);
+        let base_poly_b = polygon(&imported, &ids[k]);
         let lo = |p: &[DVec2]| p.iter().fold(DVec2::splat(f64::INFINITY), |m, q| m.min(*q));
-        let shift = lo(&base_a) - lo(&base_b);
+        let shift = lo(&outline(base_poly_a)) - lo(&outline(base_poly_b));
+        let corner_indices: Vec<usize> = base_poly_a
+            .points
+            .iter()
+            .map(|p| {
+                base_poly_b
+                    .points
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, x), (_, y)| {
+                        p.distance(**x + shift).total_cmp(&p.distance(**y + shift))
+                    })
+                    .map(|(idx, _)| idx)
+                    .unwrap()
+            })
+            .collect();
         for (sa, sb) in orig_group.sizes.iter().zip(&back_group.sizes) {
             let pa = apply::panel_in_size(&t, panel, &sa.id)
                 .unwrap()
@@ -1423,9 +1469,9 @@ fn exported_grade_rule_numbers_sit_on_their_point_layer_not_layer_5() {
                 .unwrap()
                 .unwrap()
                 .polygon;
-            for (p, q) in pa.points.iter().zip(&pb.points) {
+            for (p, &j) in pa.points.iter().zip(&corner_indices) {
                 assert!(
-                    p.distance(*q + shift) < 0.01 * MM,
+                    p.distance(pb.points[j] + shift) < 0.01 * MM,
                     "{panel} size {} corner drifted",
                     sa.name
                 );
@@ -1509,6 +1555,250 @@ fn exported_grade_rule_numbers_sit_on_their_point_layer_not_layer_5() {
                     sa.name
                 );
             }
+        }
+    }
+}
+
+/// A curved outline with many vertices, no intermediate turn points, and at least 3 interior
+/// grade-rule points with distinct growths: every graded point must become a boundary split
+/// and match `base + rule_growth` within 0.05 mm in every size (instead of collapsing into
+/// a single least-squares curve bump).
+#[test]
+fn curved_outline_with_interior_grade_rules_grades_each_point_accurately() {
+    use std::fmt::Write as _;
+
+    // 61-sample smooth curve along top edge from (300, 300) to (0, 300): gentle arch with
+    // 10 mm seam allowance (cut line on layer 1, sew line on layer 14).
+    let samples = 60usize;
+    let sew_curve: Vec<(f64, f64)> = (0..=samples)
+        .map(|k| {
+            let t = k as f64 / samples as f64;
+            let x = 300.0 * (1.0 - t);
+            let y = 300.0 + 30.0 * (std::f64::consts::PI * t).sin();
+            (x, y)
+        })
+        .collect();
+    // Cut line: offset outward by 10 mm along each side and along the arch normal.
+    let cut_curve: Vec<(f64, f64)> = (0..=samples)
+        .map(|k| {
+            let t = k as f64 / samples as f64;
+            let x = 300.0 * (1.0 - t);
+            let y = 300.0 + 30.0 * (std::f64::consts::PI * t).sin();
+            let dx = -300.0;
+            let dy = 30.0 * std::f64::consts::PI * (std::f64::consts::PI * t).cos();
+            let len = (dx * dx + dy * dy).sqrt();
+            // Outward normal for right-to-left top curve is (-dy, dx) / len -> (+y).
+            let nx = -dy / len;
+            let ny = dx / len;
+            (x - nx * 10.0, y - ny * 10.0)
+        })
+        .collect();
+
+    let mut sew_ring = vec![(0., 0.), (300., 0.)];
+    sew_ring.extend_from_slice(&sew_curve);
+    let mut cut_ring = vec![(-10., -10.), (310., -10.)];
+    cut_ring.extend_from_slice(&cut_curve);
+
+    let write_poly = |out: &mut String, layer: u32, pts: &[(f64, f64)]| {
+        writeln!(
+            out,
+            "0\nPOLYLINE\n8\n{layer}\n66\n1\n10\n0\n20\n0\n30\n0\n70\n1"
+        )
+        .unwrap();
+        for (x, y) in pts {
+            writeln!(out, "0\nVERTEX\n8\n{layer}\n10\n{x:.4}\n20\n{y:.4}\n30\n0").unwrap();
+        }
+        writeln!(out, "0\nSEQEND\n8\n{layer}").unwrap();
+    };
+    let write_point = |out: &mut String, layer: u32, (x, y): (f64, f64)| {
+        writeln!(out, "0\nPOINT\n8\n{layer}\n10\n{x:.4}\n20\n{y:.4}\n30\n0").unwrap();
+    };
+    let write_rule = |out: &mut String, layer: u32, (x, y): (f64, f64), id: i64| {
+        writeln!(
+            out,
+            "0\nTEXT\n8\n{layer}\n10\n{x:.4}\n20\n{y:.4}\n30\n0\n40\n5\n1\n# {id}"
+        )
+        .unwrap();
+    };
+
+    let mut entities = String::new();
+    write_poly(&mut entities, 1, &cut_ring);
+    write_poly(&mut entities, 14, &sew_ring);
+    // Turn points ONLY at the 4 corners; NO intermediate turn points on the curve.
+    for pt in [
+        (0., 0.),
+        (300., 0.),
+        sew_curve[0],
+        *sew_curve.last().unwrap(),
+        (-10., -10.),
+        (310., -10.),
+        cut_curve[0],
+        *cut_curve.last().unwrap(),
+    ] {
+        write_point(&mut entities, 2, pt);
+    }
+    for &pt in &sew_curve[1..sew_curve.len() - 1] {
+        write_point(&mut entities, 3, pt);
+    }
+    for &pt in &cut_curve[1..cut_curve.len() - 1] {
+        write_point(&mut entities, 3, pt);
+    }
+    // Grain line (7) and horizontal grade reference line (5).
+    entities.push_str("0\nLINE\n8\n7\n10\n150\n20\n40\n30\n0\n11\n150\n21\n260\n31\n0\n");
+    entities.push_str("0\nLINE\n8\n5\n10\n50\n20\n150\n30\n0\n11\n250\n21\n150\n31\n0\n");
+
+    // Grade rules (DXF mm, +Y up): S, M (base = 0,0), L.
+    // Three interior vertices on the curve (indices 15, 30, 45) have strongly distinct
+    // growths that cannot be represented by a single symmetric cubic bump.
+    let graded_specs = [
+        ((0., 0.), (-10., -10.), 1i64, (5., 5.), (-5., -5.)),
+        ((300., 0.), (310., -10.), 2, (-5., 5.), (5., -5.)),
+        (sew_curve[0], cut_curve[0], 3, (-6., -4.), (6., 4.)),
+        (sew_curve[15], cut_curve[15], 10, (-2., -15.), (2., 15.)),
+        (sew_curve[30], cut_curve[30], 11, (-10., -2.), (10., 2.)),
+        (sew_curve[45], cut_curve[45], 12, (4., -16.), (-4., 16.)),
+        (
+            *sew_curve.last().unwrap(),
+            *cut_curve.last().unwrap(),
+            4,
+            (6., -4.),
+            (-6., 4.),
+        ),
+    ];
+    for &(sew_pt, cut_pt, id, _, _) in &graded_specs {
+        write_rule(&mut entities, 14, sew_pt, id);
+        write_rule(&mut entities, 1, cut_pt, id);
+    }
+
+    let dxf_text = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n\
+         0\nBLOCK\n8\n0\n2\nCURVED_FRONT_M\n70\n0\n10\n0\n20\n0\n30\n0\n3\nCURVED_FRONT_M\n\
+         {entities}\
+         0\nTEXT\n8\n1\n10\n40\n20\n180\n30\n0\n40\n5\n1\nPiece Name: CurvedFront\n\
+         0\nTEXT\n8\n1\n10\n40\n20\n170\n30\n0\n40\n5\n1\nQuantity: 1,0\n\
+         0\nTEXT\n8\n1\n10\n40\n20\n160\n30\n0\n40\n5\n1\nSize: M\n\
+         0\nENDBLK\n8\n0\n\
+         0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-20\n30\n0\n40\n5\n1\nStyle Name: Curved Grading\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-30\n30\n0\n40\n5\n1\nSample Size: M\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-40\n30\n0\n40\n5\n1\nGrade Rule Table: CURVED_GRADING\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-50\n30\n0\n40\n5\n1\nUnits: METRIC\n\
+         0\nINSERT\n8\n1\n2\nCURVED_FRONT_M\n10\n0\n20\n0\n30\n0\n\
+         0\nENDSEC\n0\nEOF\n"
+    );
+
+    let mut rul_text = String::from(
+        "AUTHOR: Handmade;Test;1.0\n\
+         CREATION DATE: 12-12-2026\n\
+         CREATION TIME: 12:00\n\
+         UNITS: METRIC\n\
+         GRADE RULE TABLE: CURVED_GRADING\n\
+         NUMBER OF SIZES: 3\n\
+         SIZE LIST: S M L\n\
+         SAMPLE SIZE: M\n",
+    );
+    for &(_, _, id, (sx, sy), (lx, ly)) in &graded_specs {
+        writeln!(
+            rul_text,
+            "RULE: DELTA {id}\n{sx:.2}, {sy:.2} 0.00, 0.00 {lx:.2}, {ly:.2}"
+        )
+        .unwrap();
+    }
+    rul_text.push_str("END\n");
+
+    let file = dxf_aama::read(&dxf_text, ReadOptions::default()).unwrap();
+    let table = rul::read(&rul_text).unwrap();
+
+    let mut target = tshirt(&TshirtMeasurements::default(), 0).unwrap();
+    target.panels.clear();
+    target.seams.clear();
+    let fabric = target.fabrics[0].id.clone();
+    let edit = dxf_aama::template::prepare(
+        &target,
+        &file,
+        &[0],
+        &fabric,
+        Default::default(),
+        glam::DVec3::ZERO,
+    )
+    .unwrap();
+    let mut imported = edit.template;
+    let ids: Vec<String> = imported.panels.iter().map(|p| p.id.clone()).collect();
+    dxf::attach(&mut imported, &file, &[0], &ids, &table).unwrap();
+
+    // Map base DXF coordinates to the imported panel's material frame.
+    let sew_pts = &file.pieces[0].sew_line().points;
+    let lo = sew_pts
+        .iter()
+        .fold(DVec2::splat(f64::INFINITY), |m, p| m.min(*p));
+    let hi = sew_pts
+        .iter()
+        .fold(DVec2::splat(f64::NEG_INFINITY), |m, p| m.max(*p));
+    let to_mat = |(x_mm, y_mm): (f64, f64)| DVec2::new(x_mm * MM - lo.x, hi.y - y_mm * MM);
+
+    let base_poly = polygon(&imported, &ids[0]);
+    let group_id = imported.grading.as_ref().unwrap().groups[0].id.clone();
+
+    for (size_name, size_idx) in [("S", 0usize), ("M", 1), ("L", 2)] {
+        let sid = size_id(&imported, size_name);
+        let sized = template_in_size(&imported, &group_id, &sid).unwrap();
+        let graded_poly = polygon(&sized, &ids[0]);
+        // Undo any positive-bounds translation applied by `template_in_size` by comparing
+        // relative to corner 0 (or via `panel_in_size` shift).
+        let unshifted = apply::panel_in_size(&imported, &ids[0], &sid)
+            .unwrap()
+            .unwrap()
+            .polygon;
+        let shift = unshifted.points[0] - graded_poly.points[0];
+
+        for &(sew_pt, _, id, s_delta, l_delta) in &graded_specs {
+            let base_mat = to_mat(sew_pt);
+            let growth_dxf = match size_idx {
+                0 => DVec2::new(s_delta.0, s_delta.1) * MM,
+                1 => DVec2::ZERO,
+                _ => DVec2::new(l_delta.0, l_delta.1) * MM,
+            };
+            // DXF +Y up -> material +Y down.
+            let growth_mat = DVec2::new(growth_dxf.x, -growth_dxf.y);
+            let expected = base_mat + growth_mat;
+
+            // The graded point must exist on the graded outline at `base + growth` <= 0.05 mm.
+            let graded_outline = outline(graded_poly);
+            let nearest_on_outline = (0..graded_outline.len())
+                .map(|i| {
+                    let a = graded_outline[i] + shift;
+                    let b = graded_outline[(i + 1) % graded_outline.len()] + shift;
+                    let d = b - a;
+                    let t = ((expected - a).dot(d) / d.length_squared().max(1e-300)).clamp(0., 1.);
+                    expected.distance(a + d * t)
+                })
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                nearest_on_outline <= 0.05 * MM,
+                "size {size_name}, rule #{id}: graded outline missed target by {:.4} mm (limit 0.05 mm)",
+                nearest_on_outline / MM
+            );
+
+            // And each graded rule point must be an actual boundary vertex of `base_poly`
+            // so it moves as a corner to `base + growth` <= 0.05 mm.
+            let corner_idx = base_poly
+                .points
+                .iter()
+                .position(|p| p.distance(base_mat) <= 0.05 * MM)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "rule #{id} at {base_mat:?} is not a boundary endpoint of the imported panel"
+                    )
+                });
+            let actual = graded_poly.points[corner_idx] + shift;
+            let err = actual.distance(expected);
+            assert!(
+                err <= 0.05 * MM,
+                "size {size_name}, rule #{id}: graded vertex drifted {:.4} mm (limit 0.05 mm)",
+                err / MM
+            );
         }
     }
 }

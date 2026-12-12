@@ -700,9 +700,40 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
         |(lo, hi), p| (lo.min(*p), hi.max(*p)),
     );
     let frame = Frame { lo, hi };
-    let (outline, turns) = material_ring(sew, &frame, true);
+    let (mut outline, mut turns) = material_ring(sew, &frame, true);
     if outline.len() < 3 {
         return Err("The outline has fewer than three points".into());
+    }
+    // Every outline grade-rule point used by `grading::dxf::attach` (layer 14 when a
+    // separate sew line exists, else layer 1) is a mandatory split point, just like a turn
+    // point, so each rule grades an exact boundary endpoint instead of being approximated by
+    // a single least-squares curve bump.
+    const GRADE_SPLIT_TOL_M: f64 = 0.05e-3;
+    let outline_grade_layer = if piece.sew.is_some() {
+        super::layer::SEW
+    } else {
+        super::layer::BOUNDARY
+    };
+    for gp in &piece.grade_points {
+        if gp.layer != outline_grade_layer {
+            continue;
+        }
+        let at = frame.map(gp.at);
+        if let Some((i, d)) = outline
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i, p.distance(at)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            && d <= GRADE_SPLIT_TOL_M
+        {
+            turns[i] = true;
+        }
+    }
+    if !turns[0]
+        && let Some(first) = turns.iter().position(|t| *t)
+    {
+        outline.rotate_left(first);
+        turns.rotate_left(first);
     }
     let splits = split_points(&outline, &turns);
     let keepouts = notch_keepouts(piece, &frame, &outline);
@@ -943,6 +974,11 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
                             };
                             let shifted = Notch::new(shifted_at, depth, kind);
                             if markings::validate_notch(&shifted, n_total).is_ok() {
+                                let placed = curves::arclength_point(n_samples, shifted_at);
+                                let moved_mm = placed.distance(at) * 1000.;
+                                notes.push(format!(
+                                    "A notch near a curve-fit split was moved {moved_mm:.2} mm onto {n_name}"
+                                ));
                                 placed_edge = n_name.clone();
                                 mark = shifted;
                                 rescued = true;
@@ -1089,8 +1125,36 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
             piece.annotations.join(" · ")
         ));
     }
-    // Invariant: any piece accepted by `convert` passes compile's geometry validation.
+    // Invariant: any piece accepted by `convert` passes both compile's geometry validation
+    // and default meshing (25 mm target spacing), so review approval cannot fail on add.
     polygon.validate_geometry()?;
+    let mut mesh_check = polygon.clone();
+    mesh_check.meshing = Some(MeshingSettings::default());
+    let material = crate::model::Material::default();
+    if let Err(mesh_err) = mesh_check.build(&material) {
+        if !polygon.lines.is_empty() {
+            let candidates = std::mem::take(&mut polygon.lines);
+            let mut trial = polygon.clone();
+            trial.meshing = Some(MeshingSettings::default());
+            trial.build(&material)?;
+            for line in candidates {
+                trial.lines.push(line.clone());
+                if let Err(line_err) = trial.build(&material) {
+                    trial.lines.pop();
+                    let label = line
+                        .id
+                        .strip_prefix("line_")
+                        .map(|n| format!("Internal line {n}"))
+                        .unwrap_or_else(|| format!("Internal line {}", line.id));
+                    notes.push(format!("{label} left out: {line_err}"));
+                } else {
+                    polygon.lines.push(line);
+                }
+            }
+        } else {
+            return Err(mesh_err);
+        }
+    }
     Ok(Converted {
         polygon,
         grain_degrees,

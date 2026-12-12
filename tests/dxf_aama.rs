@@ -874,7 +874,7 @@ fn dxf_polyline(layer: u32, points: &[(f64, f64)], closed: bool) -> String {
     );
     for (x, y) in points {
         out.push_str(&format!(
-            "0\nVERTEX\n8\n{layer}\n10\n{x:.4}\n20\n{y:.4}\n30\n0\n"
+            "0\nVERTEX\n8\n{layer}\n10\n{x:.6}\n20\n{y:.6}\n30\n0\n"
         ));
     }
     out.push_str(&format!("0\nSEQEND\n8\n{layer}\n"));
@@ -1280,5 +1280,67 @@ fn notch_point_in_middle_of_long_curve_is_preserved() {
             .any(|n| n.contains("Notch position must be inside the boundary")),
         "expected real validate_notch reason in notes, got: {:?}",
         converted_corner.notes
+    );
+}
+
+/// Two internal lines that approach closer than 0.001 mm without intersecting (a T-junction
+/// gap of 0.0004 mm) would fail Delaunay refinement in `prepare`; `convert` must leave one
+/// out with a note naming it so `prepare` succeeds with default meshing.
+#[test]
+fn nearly_touching_internal_lines_are_filtered_in_convert_so_prepare_succeeds() {
+    let mut entities = String::new();
+    entities.push_str(&dxf_polyline(
+        1,
+        &[(0., 0.), (200., 0.), (200., 300.), (0., 300.)],
+        true,
+    ));
+    // Line 1: horizontal internal line at y = 150 mm.
+    entities.push_str(&dxf_polyline(8, &[(40., 150.), (160., 150.)], false));
+    // Line 2: nearly-touching dart-like leg approaching Line 1 at an acute angle (~12 deg)
+    // to within 0.0004 mm (0.4 µm) without touching.
+    entities.push_str(&dxf_polyline(8, &[(100., 150.0004), (180., 167.)], false));
+    // Line 3: T-approaching line stopping 0.00005 mm (50 nm) short of Line 1.
+    entities.push_str(&dxf_polyline(8, &[(70., 149.99995), (70., 60.)], false));
+    entities.push_str("0\nLINE\n8\n7\n10\n100\n20\n40\n30\n0\n11\n100\n21\n260\n31\n0\n");
+
+    let text = handmade_metric_block("NEAR_TOUCH", "NearTouchPiece", &entities);
+    let file = read(&text, ReadOptions::default()).unwrap();
+    let converted = template::convert(&file.pieces[0]).unwrap();
+
+    let t = sample();
+    let edit = template::prepare(
+        &t,
+        &file,
+        &[0],
+        &t.fabrics[0].id,
+        MeshingSettings::default(),
+        DVec3::new(3., 1.5, 0.),
+    );
+    assert!(
+        edit.is_ok(),
+        "prepare with default meshing failed on approved piece: {:?}",
+        edit.err()
+    );
+    assert_eq!(
+        converted.polygon.lines.len(),
+        1,
+        "near-touching internal lines must be filtered out in convert; notes: {:?}",
+        converted.notes
+    );
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("Internal line 2") && n.contains("too close")),
+        "missing note naming Internal line 2 with real reason: {:?}",
+        converted.notes
+    );
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("Internal line 3") && n.contains("too close")),
+        "missing note naming Internal line 3 with real reason: {:?}",
+        converted.notes
     );
 }
