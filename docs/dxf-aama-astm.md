@@ -91,17 +91,21 @@ step.
   allowance. The allowance is measured per boundary: the median distance from the sew line's
   segments to the cut line, to 0.01 mm. Without a sew line, the cut line is the outline and
   there is no allowance.
-- Boundaries split at the turn points that lie on the sew line. Without any, the sew line is
-  split at its corners, where it turns more than 30°. A run of curve points between two turn
-  points is fitted as one cubic when one fits within 0.1 mm and keeps its length within
-  0.02 mm; otherwise it is split recursively at the sample of largest error into piecewise
-  cubics within the same tolerances, keeping the original turn points exact and falling back
-  to straight segments only at two-sample spans.
+- Boundaries split at the turn points that lie on the sew line, and also at every outline
+  grade-rule point that grading uses (layer 14 when a sew line is present, else layer 1), so
+  every outline grade point becomes an exact boundary endpoint instead of being approximated
+  inside a single curve. Without any turn or grade points, the sew line is split at its
+  corners, where it turns more than 30°. Each run between split points is fitted as one cubic
+  when one fits within 0.1 mm and keeps its length within 0.02 mm; otherwise it is split
+  recursively at the sample of largest error into piecewise cubics within the same tolerances,
+  keeping the split points exact and falling back to straight segments only at two-sample
+  spans.
 - Notches written as points on layers 4 and 80–83, or as lines on layer 4. Each is followed
   inward onto the sew line and placed on its boundary by length. Piecewise curve fitting avoids
   placing interior splits inside a notch's end clearance (with a neighbouring-boundary fallback
-  at non-turn splits), so notches on long curves stay at their file position. Its depth is
-  kept. A notch on layer 4 with an opening is a V, otherwise a slit.
+  at non-turn splits that notes how many millimetres the notch moved when displaced), so
+  notches on long curves stay at their file position. Its depth is kept. A notch on layer 4
+  with an opening is a V, otherwise a slit.
 - The grain line (7), as an axis in [0°, 180°), to 0.01°.
 - Internal lines (8) inside the piece, internal cutouts (11, with their own allowance when a sew
   line on 14 goes round them).
@@ -123,11 +127,14 @@ step.
   the amount shortened is noted on the piece. **Limitation:** compiled panels require internal
   lines to stay strictly inside the fabric, so lines that touch an outline or cutout rim are
   shortened by 1 mm rather than remaining flush with it.
-- Internal lines that still touch or cross the outline, a cutout, another internal line or
-  themselves (or exceed the 64-line limit) are left out with a note naming the line. Invalid
-  cutouts are left out with a note.
-- A piece whose own outline is self-intersecting or degenerate is rejected in the review with
-  the exact geometric reason, matching `compile` so an approved piece does not fail on add.
+- Internal lines that still touch, cross, or pass within 0.1 mm (`MIN_LINE_CLEARANCE_M`, the
+  minimum gap resolved safely by constrained Delaunay refinement at 25° / 20 000 vertices and
+  the `1e-14 m²` triangle-area floor) of the outline, a cutout, another internal line or
+  themselves — or that fail default 25 mm meshing or exceed the 64-line limit — are left out
+  with a note naming the line and the reason. Invalid cutouts are left out with a note.
+- A piece whose own outline is self-intersecting, degenerate, or fails default 25 mm meshing
+  is rejected in the review with the exact reason, matching `compile` so an approved piece
+  does not fail on add with default meshing.
 - T, castle, check and U notches come in as slits.
 - Internal lines with more than 64 points are simplified, and the deviation is shown.
 - A cut line that is not an even offset of the sew line (turned-back or squared corners) is
