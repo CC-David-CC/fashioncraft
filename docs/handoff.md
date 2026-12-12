@@ -1,5 +1,24 @@
 # Repository handoff
 
+## v0.2.8 garment construction B: active-size 1:1 print, grading size removal, and box pleat consumption — 12 December 2026
+
+Implemented on `t3/v028-conf-talla-graduado-pliegues` from `main` (`b9f9be7`):
+
+- **1:1 print by active size and piece size labels (`src/garment/export.rs`, `src/garment/print_pdf.rs`, `src/atelier/animation_export.rs`, `tests/print_pdf.rs`, `tests/workshop_2d_v027.rs`, `docs/printing.md`):**
+  - Added `PrintOptions::size: Option<String>` (default `None`) and shared `export::resolve_for_print`, which resolves graded templates through `grading::apply::template_in_sizes` using each group's active size (or its base size when no active size is set, or the explicit `PrintOptions::size` override).
+  - Updated `print_layout` to compute exact polygon bounds from sampled outer contours, cutting contours, and notches so smaller graded sizes also print and label at their true dimensions rather than the base bounding box.
+  - Added per-piece size labels (`Size <name>` / `Talla <name>`, and `Size <base> (base)` / `Talla <base> (base)` when printing the base size) to PDF piece labels, PDF cover subtitles, and 1:1 SVG piece labels, while keeping ungraded templates' labels unchanged.
+  - `Atelier::print_options` sets `size: None` so `write_print_to` prints the active size(s) for both PDF and SVG without adding new UI controls.
+- **Group-scoped `Grading::remove_size` and step-rule preservation (`src/garment/grading/mod.rs`, `tests/grading.rs`, `docs/grading.md`):**
+  - Scoped `Grading::remove_size` strictly to panels belonging to the target group (so groups sharing `s1`, `s2`, … IDs never lose deltas) and spelled out stepped point/curve rules against the pre-removal group before deleting an interior size so outer sizes keep their exact geometry.
+  - Kept `self.graphics` intact in `remove_size` whenever another group still defines the removed size ID, and updated `Grading::sanitize` to prune panel and graphic size entries against each panel's own group rather than the global union of all groups.
+- **Box and inverted box pleat `4d` consumption (Issue #65; `src/garment/pleats.rs`, `src/atelier/pleats_ui.rs`, `src/atelier/i18n.rs`, `scripts/zh_cn/zh/b12.tsv`, `src/atelier/chinese.rs`, `tests/pleats.rs`):**
+  - Updated `PleatKind::Box` and `PleatKind::InvertedBox` crease positions from `c ± 0.5d, c ± 1.5d` (3d consumption, non-flat) to `c ± d, c ± 2d` with tack `[c - 2d, c + 2d]` (spacings `(d, 2d, d)` with central span `2d = 2 ×` lateral span and `4d` total fabric consumption). Left `PleatKind::Knife` and all fold angles (`330°` / `30°`) untouched.
+  - Corrected the reversed orientation comments on `OUTER_FOLD_DEGREES` / `INNER_FOLD_DEGREES` to match the project winding convention (front face opposite the solver normal) and updated the Depth hover tooltip in `pleats_ui.rs` (plus Spanish and Simplified Chinese translations) to state `2×` depth for knife pleats and `4×` depth for box / inverted box pleats.
+  - Updated two existing tests that depended on the old `3d` box-pleat spacing: `garment::pleats::tests::box_pleats_mirror_and_inverted_ones_fold_the_other_way` (`0.045` → `0.06` for `d = 0.015`, which previously asserted the buggy `3d` tack span) and `tests/pleats.rs::pleats_add_grouped_folded_lines_and_tacks_in_one_edit` (second-set box pleat depth `0.01` → `0.015`, because under the corrected `4d` spacing `0.30 ± 0.01` lands directly on top of the first set's knife-pleat creases at `0.29` and `0.31`).
+- **Verification (12 December 2026):** Passed `cargo fmt --all -- --check`, `python3 scripts/zh_cn/fc_i18n_tools.py check . scripts/zh_cn/zh --strict-complete` (`3675 / 3675` entries, `0` fallbacks), `cargo clippy --locked --no-default-features --all-targets -j 2 -- -D warnings`, `cargo clippy --locked --all-targets -j 2 -- -D warnings`, and the full CPU test suite `cargo test --locked -j 2 -- --test-threads=2` (`216` test suites, `2192` passed, `0` failed, `31` ignored; no GPU used).
+- **Limits:** 1:1 printing outputs one active (or requested) size per group rather than a nested multi-size sheet; `Grading::remove_size` without `sanitize` keeps graphic rules for a removed size ID if another group shares that ID; saved projects keep their already-computed pleat lines.
+
 ## v0.2.7 Round-4 UI/render release polish & experimental tailoring status — 8 December 2026
 
 Follow-up release polish on `feature/v0.2.7-unified` (from `f4fe1b6`) fixing the UI/render findings from Round-4 live visual QA while marking tailored coats experimental in `0.2.7`:
