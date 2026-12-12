@@ -268,6 +268,154 @@ fn lapel_state(t: &GarmentTemplate, g: &CompiledGarment, c: &MeshCollider, x: &[
     out.join(", ")
 }
 
+/// For each lapel: its point, the nearest point of its front under it, and the pieces with
+/// vertices within 1 cm of the segment between them (what props the lapel off its front).
+fn why_lapels(t: &GarmentTemplate, g: &CompiledGarment, x: &[DVec3]) {
+    for side in ["right", "left"] {
+        let id = format!("lapel-{side}");
+        let poly = t
+            .panels
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .polygon
+            .as_ref()
+            .unwrap();
+        let i = poly
+            .edges
+            .iter()
+            .position(|e| *e == format!("lapel-roll-{side}"))
+            .unwrap();
+        let (a, b) = (poly.points[i], poly.points[(i + 1) % poly.points.len()]);
+        let u = (b - a).normalize();
+        let tip = poly
+            .points
+            .iter()
+            .copied()
+            .max_by(|p, q| {
+                (*p - a)
+                    .perp_dot(u)
+                    .abs()
+                    .total_cmp(&(*q - a).perp_dot(u).abs())
+            })
+            .unwrap();
+        let pw: DVec3 = g
+            .material_point(&id, tip)
+            .unwrap()
+            .iter()
+            .map(|(v, w)| x[*v] * *w)
+            .sum();
+        let front = g
+            .panels
+            .iter()
+            .find(|p| p.id == format!("bodice-front-{side}"))
+            .unwrap();
+        let under = front
+            .vertices
+            .clone()
+            .map(|v| x[v])
+            .min_by(|p, q| p.distance(pw).total_cmp(&q.distance(pw)))
+            .unwrap();
+        let seg = under - pw;
+        let mut near: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
+        for p in &g.panels {
+            if p.id == id || p.id == front.id {
+                continue;
+            }
+            for v in p.vertices.clone() {
+                let s = ((x[v] - pw).dot(seg) / seg.length_squared()).clamp(0., 1.);
+                let d = x[v].distance(pw + seg * s);
+                if d < 0.01 {
+                    let e = near.entry(p.id.as_str()).or_insert((0, f64::INFINITY));
+                    e.0 += 1;
+                    e.1 = e.1.min(d);
+                }
+            }
+        }
+        let near: Vec<String> = near
+            .iter()
+            .map(|(id, (n, d))| format!("{id} {n}v {:.1}mm", d * 1000.))
+            .collect();
+        println!(
+            "why lapel-{side}: point {:.1}mm from its front's nearest vertex; between them: {}",
+            seg.length() * 1000.,
+            if near.is_empty() {
+                "nothing".into()
+            } else {
+                near.join(", ")
+            }
+        );
+    }
+}
+
+/// For the widest seam: where its widest stitch is, both sides' points, how far each is from
+/// the avatar, and the pieces whose vertices lie within 2 cm of the gap's midpoint (what may
+/// hold it open).
+fn why_open(g: &CompiledGarment, c: &MeshCollider, x: &[DVec3]) {
+    let Some(seam) = g
+        .seams
+        .iter()
+        .filter(|s| !s.id.starts_with("tack:"))
+        .max_by(|a, b| a.max_gap(x).total_cmp(&b.max_gap(x)))
+    else {
+        return;
+    };
+    let Some(probe) = seam
+        .probes
+        .iter()
+        .max_by(|a, b| a.gap(x).length().total_cmp(&b.gap(x).length()))
+    else {
+        return;
+    };
+    let side = |positive: bool| {
+        let (mut p, mut w) = (DVec3::ZERO, 0.);
+        for (v, k) in &probe.terms {
+            if (*k > 0.) == positive {
+                p += x[*v] * k.abs();
+                w += k.abs();
+            }
+        }
+        p / w
+    };
+    let (a, b) = (side(true), side(false));
+    let mid = (a + b) / 2.;
+    let panel_of = |v: usize| {
+        g.panels
+            .iter()
+            .find(|p| p.vertices.contains(&v))
+            .map_or("?", |p| p.id.as_str())
+    };
+    let own: Vec<&str> = probe.terms.iter().map(|(v, _)| panel_of(*v)).collect();
+    let mut near: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
+    for (v, q) in x.iter().enumerate() {
+        let d = q.distance(mid);
+        if d < 0.02 {
+            let e = near.entry(panel_of(v)).or_insert((0, f64::INFINITY));
+            e.0 += 1;
+            e.1 = e.1.min(d);
+        }
+    }
+    let near: Vec<String> = near
+        .iter()
+        .map(|(id, (n, d))| format!("{id} {n}v {:.1}mm", d * 1000.))
+        .collect();
+    println!(
+        "why {}: gap {:.2}mm between {:?}; a=({:.4},{:.4},{:.4}) {:.1}mm off the body, b=({:.4},{:.4},{:.4}) {:.1}mm off; within 2 cm of the midpoint: {}",
+        seam.id,
+        a.distance(b) * 1000.,
+        own,
+        a.x,
+        a.y,
+        a.z,
+        c.signed_distance(a) * 1000.,
+        b.x,
+        b.y,
+        b.z,
+        c.signed_distance(b) * 1000.,
+        near.join(", ")
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let case = args.first().cloned().unwrap_or_else(|| {
@@ -341,12 +489,45 @@ fn main() {
         friction: 0.3,
         ..Default::default()
     };
+    let trace: Option<usize> = value("--trace").map(|s| s.parse().unwrap());
     let mut step = 0usize;
     while state.time < seconds {
         solver.step(&mut state, &settings, None).unwrap();
         step += 1;
         if dump && (step <= 4 || step.is_power_of_two() || step.is_multiple_of(60)) {
             dump_state(step, &garment, &state.x, &state.v);
+        }
+        if trace.is_some_and(|n| step.is_multiple_of(n)) {
+            let mut gaps: Vec<(&str, f64)> = garment
+                .seams
+                .iter()
+                .filter(|s| !s.id.starts_with("tack:"))
+                .map(|s| (s.id.as_str(), s.max_gap(&state.x)))
+                .collect();
+            gaps.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let top: Vec<String> = gaps
+                .iter()
+                .take(3)
+                .map(|(id, g)| format!("{id} {:.2}mm", g * 1000.))
+                .collect();
+            let lapels = if case.starts_with("trench") {
+                let notch = v_notch_mouth_m(&garment, &state.x);
+                format!(
+                    " | notch=({:.1},{:.1})mm {}",
+                    notch[0] * 1000.,
+                    notch[1] * 1000.,
+                    lapel_state(&template, &garment, &collider, &state.x)
+                )
+            } else {
+                String::new()
+            };
+            println!("trace t={:.3}s {}{lapels}", state.time, top.join(", "));
+        }
+    }
+    if trace.is_some() {
+        why_open(&garment, &collider, &state.x);
+        if case.starts_with("trench") {
+            why_lapels(&template, &garment, &state.x);
         }
     }
     assert!(state.x.iter().chain(&state.v).all(|q| q.is_finite()));
