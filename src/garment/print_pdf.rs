@@ -270,6 +270,7 @@ enum Style {
     Cutting,
     Notch,
     Internal,
+    Drill,
     Grain,
     Ruler,
 }
@@ -292,14 +293,15 @@ enum Mark {
 /// so such prints are as before.
 fn cutting_label(panel: &crate::garment::template::Panel, language: PrintLanguage) -> String {
     let c = &panel.cutting;
-    if c.right == 1 && c.left == 0 && c.fold_edge.is_none() && c.category.is_empty() {
+    let fold_edge = panel.fold_line().and(c.fold_edge.as_deref());
+    if c.right == 1 && c.left == 0 && fold_edge.is_none() && c.category.is_empty() {
         return String::new();
     }
     let mut text = format!(" · {} {}", tr(language, "Cut"), c.right);
     if c.left > 0 {
         text.push_str(&format!(" + {} {}", c.left, tr(language, "mirrored")));
     }
-    if let Some(edge) = &c.fold_edge {
+    if let Some(edge) = fold_edge {
         text.push_str(&format!(" · {} ({edge})", tr(language, "on the fold")));
     }
     if !c.category.is_empty() {
@@ -348,15 +350,31 @@ fn marks(
                 }
             }
             out.push(line(outer, true, Style::Sewing));
-            for hole in &polygon.holes {
+            let dart_holes: Vec<bool> = polygon
+                .holes
+                .iter()
+                .map(|hole| super::markings::is_dart_hole(template, &panel.id, hole))
+                .collect();
+            for (hole, &is_dart) in polygon.holes.iter().zip(&dart_holes) {
+                let style = if is_dart {
+                    Style::Internal
+                } else {
+                    Style::Sewing
+                };
                 out.push(line(
                     hole.points.iter().map(|p| at(*p)).collect(),
                     true,
-                    Style::Sewing,
+                    style,
                 ));
             }
             if let Some(contour) = polygon.cutting_contour()? {
-                for ring in std::iter::once(&contour.outer).chain(contour.holes.iter()) {
+                let hole_rings = contour
+                    .holes
+                    .iter()
+                    .zip(&dart_holes)
+                    .filter(|(_, is_dart)| !**is_dart)
+                    .map(|(ring, _)| ring);
+                for ring in std::iter::once(&contour.outer).chain(hole_rings) {
                     out.push(line(
                         ring.iter().map(|p| at(*p)).collect(),
                         true,
@@ -379,6 +397,26 @@ fn marks(
                     l.samples()?.iter().map(|p| at(*p)).collect(),
                     false,
                     Style::Internal,
+                ));
+            }
+            for drill in super::markings::panel_dart_drill_points(template, panel) {
+                let center = at(drill);
+                let circle: Vec<DVec2> = (0..16)
+                    .map(|k| {
+                        let a = (k as f64 / 16.) * std::f64::consts::TAU;
+                        center + DVec2::new(a.cos(), a.sin()) * 1.5
+                    })
+                    .collect();
+                out.push(line(circle, true, Style::Drill));
+                out.push(line(
+                    vec![center - DVec2::new(2., 0.), center + DVec2::new(2., 0.)],
+                    false,
+                    Style::Drill,
+                ));
+                out.push(line(
+                    vec![center - DVec2::new(0., 2.), center + DVec2::new(0., 2.)],
+                    false,
+                    Style::Drill,
                 ));
             }
             polygon.outer_points()?
@@ -603,6 +641,7 @@ fn ink(style: Style, projector: bool) -> Ink {
             width: 0.3,
             dash: "[2 2] 0",
         },
+        (Style::Drill, false) => Ink::solid([0.333, 0.333, 0.333], 0.3),
         (Style::Grain, false) => Ink::solid([0.12, 0.36, 0.48], 0.3),
         (Style::Sewing | Style::Ruler, true) => Ink::solid([1., 1., 1.], 0.5),
         (Style::Cutting, true) => Ink {
@@ -616,6 +655,7 @@ fn ink(style: Style, projector: bool) -> Ink {
             width: 0.5,
             dash: "[2 2] 0",
         },
+        (Style::Drill, true) => Ink::solid([0.75, 0.75, 0.75], 0.5),
         (Style::Grain, true) => Ink::solid([0.45, 0.88, 0.95], 0.5),
     }
 }

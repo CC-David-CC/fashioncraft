@@ -7,10 +7,13 @@ use fashioncraft::{
     authoring::{self, Command, History},
     garment::{
         GarmentTemplate, curves,
+        dxf_aama::{self, Dialect, ReadOptions, Units, template::PieceOptions},
+        export,
         grading::{Grading, NotchMode, NotchRule, PanelRules, Rule, apply, pom},
         markings::{Notch, NotchKind, polyline_length},
         meshing::MeshingSettings,
         presets::{self, GarmentKind},
+        print_pdf::{Paper, PrintOptions, print_pattern_pdf},
         seam::{BoundaryRef, SeamSpec, Side, audit},
     },
 };
@@ -801,9 +804,22 @@ fn a_dart_on_a_sewn_boundary_shares_the_seam_either_side_of_its_mouth() {
         let (a, b) = (&sewing(&original).1[id], &seams[id]);
         assert!((a.lengths[0] - b.lengths[0]).abs() < 1e-12);
     }
-    assert_same_notches(&original, &next, 1e-12);
+    // Original notches keep their exact positions; DartCutSew also adds two mouth notches
+    // (one per dart leg).
+    let (old_notches, new_notches) = (notch_points(&original), notch_points(&next));
+    assert_eq!(new_notches.len(), old_notches.len() + 2);
+    for (panel, point) in &old_notches {
+        let nearest = new_notches
+            .iter()
+            .filter(|(q, _)| q == panel)
+            .map(|(_, p)| p.distance(*point))
+            .fold(f64::INFINITY, f64::min);
+        assert!(nearest < 1e-12, "notch at {point} moved by {nearest}");
+    }
     assert_same_growth(&original, &next);
     let polygon = next.panels[0].polygon.as_ref().unwrap();
+    assert!((polygon.allowance_of("dart_1_leg_a") - 0.01).abs() < 1e-12);
+    assert!((polygon.allowance_of("dart_1_leg_b") - 0.01).abs() < 1e-12);
     assert!((polygon.allowance_of("dart_1_after") - 0.01).abs() < 1e-12);
     // The dart's points stay on the graded boundary in every size: the mouth's ends at 0.4
     // and 0.5 of it, the apex moving with the mouth's middle.
@@ -974,5 +990,154 @@ fn removing_a_point_between_two_seams_keeps_both_and_their_junction() {
                 .named_boundary("edge_1")
                 .unwrap()
         ) > 0.399
+    );
+}
+
+/// Signed perpendicular distance from point `p` to the infinite line `a -> b` along its
+/// outward normal `(d.y, -d.x)`.
+fn outward_distance(a: DVec2, b: DVec2, p: DVec2) -> f64 {
+    let d = (b - a).normalize();
+    let outward = DVec2::new(d.y, -d.x);
+    (p - a).dot(outward)
+}
+
+#[test]
+fn contour_dart_inherits_allowance_adds_mouth_notches_and_apex_drill_hole() {
+    let original = rich_straight();
+    let (p, _) = ids(&original);
+    // edge_1 has a 10 mm seam allowance in rich_straight().
+    assert!(
+        (original.panels[0]
+            .polygon
+            .as_ref()
+            .unwrap()
+            .allowance_of("edge_1")
+            - 0.01)
+            .abs()
+            < 1e-12
+    );
+    let dart = Command::DartCutSew {
+        panel: p.clone(),
+        edge: "edge_1".into(),
+        left_t: 0.4,
+        right_t: 0.5,
+        apex: DVec2::new(0.18, 0.1),
+    };
+    let next = apply_with_undo(&original, dart).unwrap();
+    let polygon = next.panels[0].polygon.as_ref().unwrap();
+
+    // 1. Both dart legs and the trailing edge inherit the 10 mm seam allowance.
+    for edge in ["edge_1", "dart_1_leg_a", "dart_1_leg_b", "dart_1_after"] {
+        assert!(
+            (polygon.allowance_of(edge) - 0.01).abs() < 1e-12,
+            "{edge} allowance was {}",
+            polygon.allowance_of(edge)
+        );
+    }
+
+    // 2. Cutting contour stays at exact 10 mm outward along both dart legs.
+    let contour = polygon.cutting_contour().unwrap().unwrap();
+    let outer = &contour.outer;
+    let m = outer.len();
+    for leg in ["dart_1_leg_a", "dart_1_leg_b"] {
+        let seg = polygon.named_boundary(leg).unwrap();
+        let (a, b) = (seg[0], seg[1]);
+        let dir = (b - a).normalize();
+        let matched = (0..m).find(|&k| {
+            let (u, v) = (outer[k], outer[(k + 1) % m]);
+            let d = (v - u).normalize_or_zero();
+            d.dot(dir) > 1. - 1e-9
+                && (outward_distance(a, b, u) - 0.01).abs() < 1e-9
+                && (outward_distance(a, b, v) - 0.01).abs() < 1e-9
+        });
+        assert!(
+            matched.is_some(),
+            "no cutting segment found 10 mm outward from {leg} ({a:?} -> {b:?}) in {outer:?}"
+        );
+    }
+
+    // 3. Mouth notches: one per dart leg, placed 2 mm from the mouth corner.
+    let leg_a_pts = polygon.named_boundary("dart_1_leg_a").unwrap();
+    let leg_b_pts = polygon.named_boundary("dart_1_leg_b").unwrap();
+    let leg_len = leg_a_pts[0].distance(leg_a_pts[1]);
+    assert!((leg_len - leg_b_pts[0].distance(leg_b_pts[1])).abs() < 1e-12);
+    let notches_a = polygon
+        .notches
+        .get("dart_1_leg_a")
+        .expect("mouth notch on leg_a");
+    let notches_b = polygon
+        .notches
+        .get("dart_1_leg_b")
+        .expect("mouth notch on leg_b");
+    assert_eq!(notches_a.len(), 1);
+    assert_eq!(notches_b.len(), 1);
+    assert!((notches_a[0].at * leg_len - 0.002).abs() < 1e-9);
+    assert!(((1. - notches_b[0].at) * leg_len - 0.002).abs() < 1e-9);
+    assert!((notches_a[0].at + notches_b[0].at - 1.).abs() < 1e-12);
+
+    // 4. Apex drill hole backed off 15 mm into the dart intake (from (0.18, 0.10) toward
+    //    mouth midpoint (0.18, 0.00) -> (0.18, 0.085)) in DXF, SVG 1:1 and PDF 1:1.
+    let expected_drill = DVec2::new(0.18, 0.085);
+    let outline = polygon.outer_points().unwrap();
+    let mat_lo = outline
+        .iter()
+        .fold(DVec2::splat(f64::INFINITY), |acc, q| acc.min(*q));
+    let pieces = dxf_aama::template::pieces(&next, &PieceOptions::default()).unwrap();
+    let bytes = dxf_aama::write(
+        &pieces,
+        &dxf_aama::WriteOptions {
+            dialect: Dialect::Aama,
+            units: Units::Millimetres,
+            style: "ContourDart".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let file = dxf_aama::read(&String::from_utf8(bytes).unwrap(), ReadOptions::default()).unwrap();
+    let piece = &file.pieces[0];
+    assert_eq!(
+        piece.drill_holes.len(),
+        1,
+        "contour dart must export one apex drill hole on layer 13"
+    );
+    let sew = &piece.sew_line().points;
+    let dxf_lo_x = sew.iter().fold(f64::INFINITY, |acc, q| acc.min(q.x));
+    let dxf_hi_y = sew.iter().fold(f64::NEG_INFINITY, |acc, q| acc.max(q.y));
+    let back_drill = DVec2::new(
+        piece.drill_holes[0].x - dxf_lo_x,
+        dxf_hi_y - piece.drill_holes[0].y,
+    ) + mat_lo;
+    assert!(
+        back_drill.distance(expected_drill) < 2e-5,
+        "expected drill hole at {expected_drill:?}, got {back_drill:?}"
+    );
+    // The mouth notches also go out to DXF (original 3 notches on panel 0 + 2 mouth notches = 5).
+    assert_eq!(piece.notches.len(), 5);
+
+    let svg = export::print_pattern_svg(&next).unwrap();
+    assert_eq!(svg.matches("data-role=\"drill-hole\"").count(), 1);
+    assert!(
+        svg.contains("<circle cx=\"180.000\" cy=\"85.000\" r=\"1.500\"/>"),
+        "expected SVG drill circle at (180.000, 85.000) mm"
+    );
+    let (pdf_bytes, _) = print_pattern_pdf(
+        &next,
+        &PrintOptions {
+            cover: false,
+            ..PrintOptions::on(Paper::Sheet)
+        },
+    )
+    .unwrap();
+    let pdf_text: String = pdf_bytes
+        .iter()
+        .map(|b| if *b < 0x80 { *b as char } else { '?' })
+        .collect();
+    let drill_circles = pdf_text
+        .lines()
+        .filter(|l| l.starts_with("0.333 0.333 0.333 RG 0.3 w [] 0 d") && l.ends_with(" h S"))
+        .count();
+    assert_eq!(
+        drill_circles, 1,
+        "contour dart must print one drill-hole circle in PDF"
     );
 }

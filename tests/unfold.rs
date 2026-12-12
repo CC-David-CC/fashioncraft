@@ -5,9 +5,11 @@ use fashioncraft::{
     garment::{
         GarmentTemplate,
         domain::{Hole, InternalLine},
+        dxf_aama::{self, Dialect, ReadOptions, Units, template::PieceOptions},
         graphics::{GraphicPlacement, GraphicSide},
         meshing::MeshingSettings,
         presets::{self, GarmentKind},
+        print_pdf::{Paper, PrintLanguage, PrintOptions, print_pattern_pdf},
         shapes::Primitive,
         template::{Tack, TackPoint},
     },
@@ -236,4 +238,109 @@ fn graphics_tacks_and_holes_stay_put_and_holes_are_mirrored() {
     }
     assert!(whole.holes[1].edges.iter().all(|e| e.ends_with("_mirror")));
     after.compile().expect("the unfolded piece compiles");
+}
+
+fn pdf_text(t: &GarmentTemplate, language: PrintLanguage) -> String {
+    let (bytes, _) = print_pattern_pdf(
+        t,
+        &PrintOptions {
+            cover: false,
+            language,
+            ..PrintOptions::on(Paper::Sheet)
+        },
+    )
+    .unwrap();
+    bytes
+        .iter()
+        .map(|b| if *b < 0x80 { *b as char } else { '?' })
+        .collect()
+}
+
+fn dxf_piece(t: &GarmentTemplate, dialect: Dialect) -> (String, dxf_aama::Piece) {
+    let pieces = dxf_aama::template::pieces(t, &PieceOptions::default()).unwrap();
+    let bytes = dxf_aama::write(
+        &pieces,
+        &dxf_aama::WriteOptions {
+            dialect,
+            units: Units::Millimetres,
+            style: "Unfold".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    let file = dxf_aama::read(&text, ReadOptions::default()).unwrap();
+    (text, file.pieces.into_iter().next().unwrap())
+}
+
+#[test]
+fn unfolding_clears_fold_edge_from_cutting_data_pdf_and_dxf() {
+    let mut t = half();
+    let id = t.panels[0].id.clone();
+    let edge = left_edge(&t);
+    t.panels[0].cutting.fold_edge = Some(edge.clone());
+
+    // Sanity check before unfolding: the half piece prints "on the fold" and writes a mirror line.
+    assert!(pdf_text(&t, PrintLanguage::English).contains("on the fold"));
+    assert!(pdf_text(&t, PrintLanguage::Spanish).contains("al doblez"));
+    assert!(dxf_piece(&t, Dialect::Aama).1.mirror.is_some());
+
+    let after = authoring::apply(
+        &t,
+        Command::Unfold {
+            panel: id.clone(),
+            edge: edge.clone(),
+        },
+    )
+    .unwrap()
+    .template;
+    assert_eq!(after.panels[0].cutting.fold_edge, None);
+    assert_eq!(after.panels[0].fold_line(), None);
+    assert!(after.panels[0].cutting.is_default());
+    assert!(
+        !pdf_text(&after, PrintLanguage::English).contains("on the fold"),
+        "unfolded piece must not print 'on the fold'"
+    );
+    assert!(
+        !pdf_text(&after, PrintLanguage::Spanish).contains("al doblez"),
+        "unfolded piece must not print 'al doblez'"
+    );
+    for dialect in [Dialect::Aama, Dialect::Astm] {
+        let (_, piece) = dxf_piece(&after, dialect);
+        assert_eq!(
+            piece.mirror, None,
+            "{dialect:?}: unfolded piece must not export a mirror line"
+        );
+    }
+
+    // Even when fold_edge named a different straight edge on the piece, unfolding clears it.
+    let other_edge = t.panels[0]
+        .polygon
+        .as_ref()
+        .unwrap()
+        .edges
+        .iter()
+        .find(|e| *e != &edge)
+        .unwrap()
+        .clone();
+    let mut t_other = half();
+    t_other.panels[0].cutting.fold_edge = Some(other_edge);
+    t_other.panels[0].cutting.right = 2;
+    t_other.panels[0].cutting.category = "Lining".into();
+    assert!(dxf_piece(&t_other, Dialect::Aama).1.mirror.is_some());
+    let mut history = authoring::History::default();
+    history.record(t_other.clone());
+    let after_other = authoring::apply(&t_other, Command::Unfold { panel: id, edge })
+        .unwrap()
+        .template;
+    assert_eq!(after_other.panels[0].cutting.fold_edge, None);
+    assert_eq!(after_other.panels[0].fold_line(), None);
+    // Other cutting fields (count, category) stay intact.
+    assert_eq!(after_other.panels[0].cutting.right, 2);
+    assert_eq!(after_other.panels[0].cutting.category, "Lining");
+    assert!(!pdf_text(&after_other, PrintLanguage::English).contains("on the fold"));
+    assert_eq!(dxf_piece(&after_other, Dialect::Aama).1.mirror, None);
+    // Undo restores the original fold_edge.
+    let undone = history.restore(&after_other, false).unwrap().template;
+    assert_eq!(undone.panels[0].cutting, t_other.panels[0].cutting);
 }

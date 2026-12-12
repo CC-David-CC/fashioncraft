@@ -22,20 +22,20 @@ by an INSERT in a row. Inside each block:
 |---|---|---|
 | 1 | Cut line | Closed POLYLINE: the sewing outline grown by the stored seam allowances, or the outline itself when there are none |
 | 14 | Sew line | Closed POLYLINE: the panel outline, written only when it differs from the cut line |
-| 11 | Internal cutouts | Closed POLYLINE per hole (its cut line); its sew line goes on 14 when the hole has an allowance |
-| 8 | Internal lines | POLYLINE, open or closed |
+| 11 | Internal cutouts | Closed POLYLINE per real cutout hole (its cut line); its sew line goes on 14 when the hole has an allowance. Holes whose edges are all sewn to each other within the same piece (internal darts such as diamond darts) are never written on layer 11 |
+| 8 | Internal lines | POLYLINE, open or closed, including the closed stitching outline of internal self-sewn darts (diamond darts) |
 | 2 / 3 | Turn / curve points | A POINT on every point of the lines above: turn points on every outline point of the panel, curve points on the points sampled along its curves |
 | 4 | Notches | A POINT on the cut line: Z (group 30) its depth, thickness (39) its opening (V notches only), angle (50) the direction it cuts into the piece, degrees counter-clockwise from +X |
 | 7 | Grain line | LINE through the middle of the piece, 60 % of its extent along the grain, drawn in the warp's direction |
-| 13 | Drill holes | A POINT at the centre of every button on the piece |
+| 13 | Drill holes | A POINT at the centre of every button on the piece and at every dart apex (diamond darts and open contour darts), backed off 15 mm into the dart intake (clamped to 40 % of dart depth on short darts) |
 | 8 | Buttonholes | An open two-point POLYLINE along every buttonhole's slit, with the other internal lines |
 | 1 | Piece System Text | `Piece Name:`, `Quantity: R,L`, `Size:` and `Material:` (the fabric's name) |
 | 15 | Annotation | `Category:` when the piece has a cutting category, then the piece's notes, one text each |
 | 6 | Mirror (fold) line | LINE along the straight boundary a piece cut on the fold is placed on |
 
 Layers 6 and 13 are declared in the layer table only by files that use them, so a garment
-without buttons or fold lines is written exactly as before. Zippers, topstitching, piping and
-3D objects are not cutting marks and stay out of the file.
+without buttons, darts or fold lines is written exactly as before. Zippers, topstitching,
+piping and 3D objects are not cutting marks and stay out of the file.
 
 Once in the drawing, on layer 1 below the pieces, the Style System Text: `Style Name:`,
 `Creation Date:` (dd-mm-yyyy) and `Creation Time:` (hh:mm), both in UTC, `Author:`
@@ -66,7 +66,9 @@ The field is written only when it differs from the default (one as drawn, nothin
 older documents load and save unchanged. It is draft data: it is left out of the physics
 comparison and of the saved drape's mesh signature, so changing it never resets the drape. A
 fold boundary that a later edit renames or curves is ignored by the export and shown as missing
-in the inspector; the piece is still drawn and simulated as the half it is.
+in the inspector; unfolding a half piece (`Command::Unfold`) clears `fold_edge` so the unfolded
+whole piece exports no layer 6 mirror line and prints no "on the fold" label. The piece is still
+drawn and simulated as the half it is while folded.
 
 **AAMA and ASTM differ little in what FashionCraft writes.** ASTM files carry the ASTM version
 line and declare the ASTM notch layers 80–83. FashionCraft has only slit and V notches, and both
