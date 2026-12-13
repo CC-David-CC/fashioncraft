@@ -720,3 +720,136 @@ fn delete_command_removes_internal_line_and_shape_preserving_other_ids_and_undo(
     assert_eq!(serde_json::to_vec(&undo_open).unwrap(), bytes_before_open);
     assert_eq!(ids_of(&undo_open), initial_ids);
 }
+
+#[test]
+fn delete_command_removes_newly_selected_internal_line_while_preserving_previous_seam() {
+    use fashioncraft::{
+        authoring::DeleteSelection,
+        garment::seam::{BoundaryRef, Side},
+    };
+    // Two rectangular panels joined by seam S on edge_1 <-> edge_3.
+    let base = add(
+        &square(),
+        Primitive::Rectangle,
+        DVec2::splat(0.6),
+        DVec2::new(1.0, 0.0),
+        false,
+    );
+    let panel_a = base.panels[0].id.clone();
+    let panel_b = base.panels[1].id.clone();
+    let edge_a = base.panels[0].polygon.as_ref().unwrap().edges[1].clone();
+    let edge_b = base.panels[1].polygon.as_ref().unwrap().edges[3].clone();
+    let sewn = authoring::apply(
+        &base,
+        Command::Sew {
+            a: BoundaryRef {
+                reversed: false,
+                panel: panel_a.clone(),
+                side: Side::Top,
+                edge: Some(edge_a.clone()),
+                range: [0., 1.],
+            },
+            b: BoundaryRef {
+                reversed: false,
+                panel: panel_b.clone(),
+                side: Side::Top,
+                edge: Some(edge_b),
+                range: [0., 1.],
+            },
+            reverse: true,
+            ease: false,
+        },
+    )
+    .unwrap()
+    .template;
+    let seam_id = sewn.seams[0].id.clone();
+
+    // Create an internal line on panel A while seam S still exists.
+    let with_line = authoring::apply(
+        &sewn,
+        Command::InternalLine {
+            panel: panel_a.clone(),
+            points: vec![DVec2::new(0.10, 0.20), DVec2::new(0.40, 0.20)],
+            tangents: vec![DVec2::ZERO; 2],
+        },
+    )
+    .unwrap()
+    .template;
+    let line_id = with_line.panels[0]
+        .polygon
+        .as_ref()
+        .unwrap()
+        .lines
+        .last()
+        .unwrap()
+        .id
+        .clone();
+
+    // Even if stale seam S is still present in selection.seam, selecting the newly created
+    // internal line must resolve to RemoveLine and leave seam S untouched.
+    let sel_line = DeleteSelection {
+        seam: Some(seam_id.clone()),
+        edge: Some(BoundaryRef {
+            reversed: false,
+            panel: panel_a.clone(),
+            side: Side::Top,
+            edge: Some(line_id.clone()),
+            range: [0., 1.],
+        }),
+        point: None,
+        panels: vec![panel_a.clone()],
+    };
+    let cmd = authoring::delete_command(&with_line, &sel_line)
+        .expect("Delete must resolve the selected internal line");
+    assert!(
+        matches!(&cmd, Command::RemoveLine { panel, line } if panel == &panel_a && line == &line_id),
+        "expected RemoveLine({panel_a}, {line_id}), got {}",
+        cmd.name()
+    );
+    let after = authoring::apply(&with_line, cmd).unwrap().template;
+    assert!(
+        after.panels[0].polygon.as_ref().unwrap().lines.is_empty(),
+        "internal line must be removed"
+    );
+    assert!(
+        after.seams.iter().any(|s| s.id == seam_id),
+        "previously selected seam {seam_id} must remain intact"
+    );
+
+    // An unrelated outer edge selected with stale seam S must resolve to None (never deleting S).
+    let outer_unsewn = with_line.panels[0].polygon.as_ref().unwrap().edges[0].clone();
+    let sel_outer = DeleteSelection {
+        seam: Some(seam_id.clone()),
+        edge: Some(BoundaryRef {
+            reversed: false,
+            panel: panel_a.clone(),
+            side: Side::Top,
+            edge: Some(outer_unsewn),
+            range: [0., 1.],
+        }),
+        point: None,
+        panels: vec![panel_a.clone()],
+    };
+    assert!(
+        authoring::delete_command(&with_line, &sel_outer).is_none(),
+        "stale seam must not delete when an unrelated unsewn outer edge is selected"
+    );
+
+    // Selecting seam S on its own boundary still resolves to RemoveSeam(S).
+    let sel_seam_on_edge = DeleteSelection {
+        seam: Some(seam_id.clone()),
+        edge: Some(BoundaryRef {
+            reversed: false,
+            panel: panel_a.clone(),
+            side: Side::Top,
+            edge: Some(edge_a),
+            range: [0., 1.],
+        }),
+        point: None,
+        panels: vec![panel_a],
+    };
+    assert!(matches!(
+        authoring::delete_command(&with_line, &sel_seam_on_edge),
+        Some(Command::RemoveSeam { ref seam }) if seam == &seam_id
+    ));
+}

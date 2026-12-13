@@ -19,7 +19,11 @@ to **This piece only** (or **Selected pieces only** when multiple pieces are sel
 on the first edit, `Command::PanelFabricAppearance` clones the shared fabric with
 identical `FabricProperties` for the selection so unselected pieces keep their
 current look without recompiling physics or resetting the drape. Unchecking that
-option explicitly edits the shared fabric for every piece using it. Unchecking
+option explicitly edits the shared fabric for every piece using it. In the
+**Edit texture** window (`texture_ui.rs`), texture **Repeat** and **Turn** always
+apply only to the selected piece (via `Command::PanelFabricAppearance`, cloning a
+shared fabric on the first edit); use the Fabric inspector with **This piece only**
+unchecked to change repeat or angle across every piece sharing a fabric. Unchecking
 custom appearance and applying restores the legacy default. Applying an unchanged
 value is a no-op. Mechanical material edits remain separate; splitting a shared
 mechanical fabric inherits its optics. Applying one mechanical fabric to all panels

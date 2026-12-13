@@ -6296,6 +6296,21 @@ fn ux_spanish(text: &str) -> Option<&'static str> {
         "Add a decorative 8 mm zipper 6 mm inside this single edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties." => {
             "Agrega una cremallera decorativa de 8 mm a 6 mm dentro de este único borde. Para una cremallera funcional, cose ambos bordes, selecciona la costura y activa Cremallera en sus propiedades."
         }
+        "An outer contour edge cannot be deleted directly" => {
+            "No se puede borrar directamente un borde del contorno exterior"
+        }
+        "Select one seam in the seam list to delete it" => {
+            "Selecciona una costura en la lista de costuras para borrarla"
+        }
+        "Switch to Edit to delete the selected point" => {
+            "Cambia a Editar para borrar el punto seleccionado"
+        }
+        "Select one editable point to delete it" => "Selecciona un punto editable para borrarlo",
+        "Nothing to delete" => "Nada que borrar",
+        "Texture (this piece only)" => "Textura (solo esta pieza)",
+        "Repeat and turn apply only to the selected piece" => {
+            "La repetición y el giro se aplican solo a la pieza seleccionada"
+        }
         "Rename…" => "Renombrar…",
         "Rename piece" => "Renombrar pieza",
         "Internal shape created · Cut as a hole or sew in the inspector" => {
@@ -7563,6 +7578,13 @@ mod tests {
             "Add a decorative zipper along one selected edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties.",
             "Topstitching and decorative zippers go along one selected segment. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties.",
             "Add a decorative 8 mm zipper 6 mm inside this single edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties.",
+            "An outer contour edge cannot be deleted directly",
+            "Select one seam in the seam list to delete it",
+            "Switch to Edit to delete the selected point",
+            "Select one editable point to delete it",
+            "Nothing to delete",
+            "Texture (this piece only)",
+            "Repeat and turn apply only to the selected piece",
         ] {
             assert_ne!(
                 tr(Language::Spanish, text),

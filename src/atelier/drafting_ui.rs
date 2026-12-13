@@ -10,6 +10,22 @@ use fashioncraft::{
 };
 use glam::DVec2;
 
+pub(super) fn select_created_internal_line(
+    authoring: &mut AuthoringUi,
+    panel: String,
+    line: String,
+) {
+    authoring.selection.seam = None;
+    authoring.selection.seam_card = None;
+    authoring.edge = Some(fashioncraft::garment::seam::BoundaryRef {
+        reversed: false,
+        panel,
+        edge: Some(line),
+        side: fashioncraft::garment::seam::Side::Top,
+        range: [0., 1.],
+    });
+}
+
 pub(super) struct DraftingUi {
     kind: Primitive,
     size_mm: [f64; 2],
@@ -319,13 +335,7 @@ impl Atelier {
                 .id
                 .clone();
             self.set_authoring_tool(Tool::Edit, false);
-            self.authoring.edge = Some(fashioncraft::garment::seam::BoundaryRef {
-                reversed: false,
-                panel,
-                edge: Some(line),
-                side: fashioncraft::garment::seam::Side::Top,
-                range: [0., 1.],
-            });
+            select_created_internal_line(&mut self.authoring, panel, line);
             self.status = if closed {
                 "Internal shape created · Cut as a hole or sew in the inspector"
             } else {

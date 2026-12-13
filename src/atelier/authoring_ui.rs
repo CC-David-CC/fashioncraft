@@ -202,7 +202,28 @@ impl AuthoringUi {
             return false;
         }
         self.clear_3d_modal_tools();
+        self.selection.seam = None;
+        self.selection.seam_card = None;
+        self.selection.board_menu = None;
         true
+    }
+
+    /// Selects `edge` (and optional `seam`) without mutating any in-progress sewing draft
+    /// (`ends`, `ends_t`, `reverse`, M:N `sewing.sides`, Free sewing `sewing.start`, or `sewing.card`).
+    pub(super) fn select_boundary_without_sewing_draft(
+        &mut self,
+        edge: BoundaryRef,
+        seam: Option<String>,
+    ) {
+        self.selection.panels.clear();
+        self.selected = Some(edge.panel.clone());
+        self.edge = Some(edge);
+        self.anchor = None;
+        self.board.selection.clear();
+        self.board.selection_panel = None;
+        self.board.point_groups.clear();
+        self.selection.seam = seam;
+        self.selection.seam_card = None;
     }
 
     /// Resets transient 2D pen draft state and centres the board for `2D Pattern › New sheet`.
