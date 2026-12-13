@@ -322,7 +322,7 @@ const MATERIALS: &[Item] = &[
             Run("Fasten buttons", C::FastenButtons),
         ],
     ),
-    Run("Zipper", C::AddZipper),
+    Run("Decorative zipper", C::AddZipper),
     Run("Piping", C::Piping),
     Run("Fray edge", C::FrayEdge),
     Run("Tape", C::AddTape),

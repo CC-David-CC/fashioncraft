@@ -6276,8 +6276,25 @@ fn ux_spanish(text: &str) -> Option<&'static str> {
         "Close shape" => "Cerrar forma",
         "Shared by {} pieces" => "Compartido por {} piezas",
         "This piece only" => "Solo esta pieza",
+        "Selected pieces only" => "Solo las piezas seleccionadas",
         "Clone this fabric for the selected piece so other pieces keep their current look" => {
             "Clona este tejido para la pieza seleccionada para que las demás conserven su aspecto actual"
+        }
+        "Clone this fabric for the selected piece so other pieces keep their current look. Uncheck to update every piece sharing this fabric." => {
+            "Clona este tejido para la pieza seleccionada para que las demás conserven su aspecto actual. Desmarca para actualizar todas las piezas que comparten este tejido."
+        }
+        "Decorative zipper" => "Cremallera decorativa",
+        "Decorative zipper along one selected edge" => {
+            "Cremallera decorativa en un borde seleccionado"
+        }
+        "Add a decorative zipper along one selected edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties." => {
+            "Agrega una cremallera decorativa en un solo borde seleccionado. Para una cremallera funcional, cose ambos bordes, selecciona la costura y activa Cremallera en sus propiedades."
+        }
+        "Topstitching and decorative zippers go along one selected segment. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties." => {
+            "Los pespuntes y las cremalleras decorativas se aplican en un solo segmento seleccionado. Para una cremallera funcional, cose ambos bordes, selecciona la costura y activa Cremallera en sus propiedades."
+        }
+        "Add a decorative 8 mm zipper 6 mm inside this single edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties." => {
+            "Agrega una cremallera decorativa de 8 mm a 6 mm dentro de este único borde. Para una cremallera funcional, cose ambos bordes, selecciona la costura y activa Cremallera en sus propiedades."
         }
         "Rename…" => "Renombrar…",
         "Rename piece" => "Renombrar pieza",
@@ -7536,5 +7553,27 @@ mod tests {
             ),
             "有 3 条缝线（共 29 条）相差超过 1 mm：缝线 1 +2.0 mm"
         );
+
+        // v0.2.8 D1 UI labels, tooltips and hints (issues #43 and #48).
+        for text in [
+            "Selected pieces only",
+            "Clone this fabric for the selected piece so other pieces keep their current look. Uncheck to update every piece sharing this fabric.",
+            "Decorative zipper",
+            "Decorative zipper along one selected edge",
+            "Add a decorative zipper along one selected edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties.",
+            "Topstitching and decorative zippers go along one selected segment. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties.",
+            "Add a decorative 8 mm zipper 6 mm inside this single edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties.",
+        ] {
+            assert_ne!(
+                tr(Language::Spanish, text),
+                text,
+                "missing Spanish translation for {text:?}"
+            );
+            assert_ne!(
+                tr(Language::Chinese, text),
+                text,
+                "missing Chinese translation for {text:?}"
+            );
+        }
     }
 }

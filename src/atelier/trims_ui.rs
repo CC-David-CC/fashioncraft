@@ -359,7 +359,7 @@ impl Atelier {
             if mine.is_empty() {
                 ui.small(i18n::tr(
                     ui_lang,
-                    "Topstitching and zippers go along a selected segment.",
+                    "Topstitching and decorative zippers go along one selected segment. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties.",
                 ));
             }
             for trim in &mine {
@@ -412,8 +412,11 @@ impl Atelier {
                 zipper = Some(false);
             }
             if ui
-                .button(i18n::tr(ui_lang, "Zipper"))
-                .on_hover_text(i18n::tr(ui_lang, "An 8 mm zipper 6 mm inside this segment"))
+                .button(i18n::tr(ui_lang, "Decorative zipper"))
+                .on_hover_text(i18n::tr(
+                    ui_lang,
+                    "Add a decorative 8 mm zipper 6 mm inside this single edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties.",
+                ))
                 .clicked()
             {
                 zipper = Some(true);

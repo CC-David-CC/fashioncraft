@@ -540,3 +540,149 @@ fn graphics_trims_tacks_and_holes_go_with_their_half_and_come_back_when_merged()
     assert!(same(&pinned(&merged), &pinned_before), "pins moved");
     merged.compile().expect("the merged garment compiles");
 }
+
+#[test]
+fn cut_with_sewing_seam_deletes_via_delete_command_and_undoes() {
+    use fashioncraft::{
+        authoring::{DeleteSelection, History},
+        garment::{
+            meshing::MeshingSettings,
+            seam::{BoundaryRef, Side},
+        },
+    };
+    // Draw a single rectangular piece, draw a straight internal line, then Cut and sew.
+    let base = authoring::apply(
+        &tshirt(),
+        Command::Polygon {
+            points: vec![
+                DVec2::new(0., 0.),
+                DVec2::new(0.4, 0.),
+                DVec2::new(0.4, 0.5),
+                DVec2::new(0., 0.5),
+            ],
+            tangents: vec![],
+            meshing: MeshingSettings {
+                target_edge_m: 0.05,
+                ..Default::default()
+            },
+            fabric: "woven-reference".into(),
+            replace: true,
+        },
+    )
+    .unwrap()
+    .template;
+    let panel_id = base.panels[0].id.clone();
+    let with_line = authoring::apply(
+        &base,
+        Command::InternalLine {
+            panel: panel_id.clone(),
+            points: vec![DVec2::new(0.1, 0.25), DVec2::new(0.3, 0.25)],
+            tangents: vec![DVec2::ZERO; 2],
+        },
+    )
+    .unwrap()
+    .template;
+    let line_id = with_line.panels[0]
+        .polygon
+        .as_ref()
+        .unwrap()
+        .lines
+        .last()
+        .unwrap()
+        .id
+        .clone();
+    let cut = authoring::apply(
+        &with_line,
+        Command::CutAndSew {
+            panel: panel_id.clone(),
+            line: line_id,
+        },
+    )
+    .unwrap()
+    .template;
+    assert_eq!(cut.panels.len(), 2);
+    assert_eq!(cut.seams.len(), 1);
+    let half_id = cut
+        .panels
+        .iter()
+        .find(|p| p.id != panel_id)
+        .unwrap()
+        .id
+        .clone();
+    let seam_before = cut.seams[0].clone();
+    let compiled_before = cut.compile().unwrap();
+    let panels_rest_before: Vec<_> = cut
+        .panels
+        .iter()
+        .map(|p| serde_json::to_vec(&(&p.id, &p.pattern, &p.polygon)).unwrap())
+        .collect();
+    let cut_bytes = serde_json::to_vec(&cut).unwrap();
+
+    // Selecting the cut seam by seam ID alone (as seam list / seam-selection states do)
+    // must resolve to removing that seam, never ignoring it or deleting a piece.
+    let by_seam_only = DeleteSelection {
+        seam: Some(seam_before.id.clone()),
+        edge: None,
+        point: None,
+        panels: vec![panel_id.clone()],
+    };
+    let delete_cmd = authoring::delete_command(&cut, &by_seam_only)
+        .expect("Delete must resolve a selected CutAndSew seam");
+    assert!(
+        matches!(&delete_cmd, Command::RemoveSeam { seam } if seam == &seam_before.id),
+        "expected RemoveSeam({}), got {}",
+        seam_before.id,
+        delete_cmd.name()
+    );
+
+    // Selecting either cut edge directly must also resolve to RemoveSeam for the same seam.
+    for target_panel in [&panel_id, &half_id] {
+        let by_edge = DeleteSelection {
+            seam: None,
+            edge: Some(BoundaryRef {
+                reversed: false,
+                panel: target_panel.clone(),
+                side: Side::Top,
+                edge: seam_before.a.edge.clone(),
+                range: [0., 1.],
+            }),
+            point: None,
+            panels: vec![target_panel.clone()],
+        };
+        assert!(
+            matches!(
+                authoring::delete_command(&cut, &by_edge),
+                Some(Command::RemoveSeam { ref seam }) if seam == &seam_before.id
+            ),
+            "Delete on cut edge of {target_panel} must resolve to RemoveSeam"
+        );
+    }
+
+    // Apply via the exact command path Delete uses, with History for undo.
+    let mut history = History::default();
+    history.record(cut.clone());
+    let deleted = authoring::apply(&cut, delete_cmd).unwrap();
+    assert_eq!(deleted.template.seams.len(), cut.seams.len() - 1);
+    assert_eq!(deleted.template.panels.len(), 2);
+    let panels_rest_after: Vec<_> = deleted
+        .template
+        .panels
+        .iter()
+        .map(|p| serde_json::to_vec(&(&p.id, &p.pattern, &p.polygon)).unwrap())
+        .collect();
+    assert_eq!(
+        panels_rest_after, panels_rest_before,
+        "deleting the cut seam must leave both pieces' rest geometry intact"
+    );
+    assert_eq!(deleted.garment.mesh.uv, compiled_before.mesh.uv);
+    assert_eq!(deleted.garment.mesh.masses, compiled_before.mesh.masses);
+
+    // Undo restores the exact same seam and serialized document.
+    let undone = history.restore(&deleted.template, false).unwrap();
+    assert_eq!(undone.template.seams.len(), 1);
+    assert_eq!(
+        serde_json::to_vec(&undone.template.seams[0]).unwrap(),
+        serde_json::to_vec(&seam_before).unwrap()
+    );
+    assert_eq!(serde_json::to_vec(&undone.template).unwrap(), cut_bytes);
+}

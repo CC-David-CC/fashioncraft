@@ -255,8 +255,8 @@ impl Atelier {
                         if changed && edited != texture {
                             let mut look = appearance.clone().unwrap_or_default();
                             look.texture = Some(edited);
-                            command = Some(Command::FabricAppearance {
-                                fabric,
+                            command = Some(Command::PanelFabricAppearance {
+                                panels: vec![panel.id.clone()],
                                 appearance: Some(look),
                             });
                         }

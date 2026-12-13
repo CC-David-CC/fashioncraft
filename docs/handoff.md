@@ -1,5 +1,21 @@
 # Repository handoff
 
+## v0.2.8 D1: community interface fixes (#55, #56, #43, #48) (`t3/v028-d1-interfaz`) — 12 December 2026
+
+Implemented on `t3/v028-d1-interfaz` from `main` (`e8b0769`) without changing serialized formats (`Project` v1, `GarmentTemplate` v2, `FittingProject` v1), adding tools, or altering cloth physics:
+
+- **Delete for `CutAndSew` seams and 2D internal lines/shapes (#55, #56; `src/authoring.rs`, `src/atelier/selection.rs`, `src/atelier/board.rs`, `src/atelier/authoring_ui.rs`, `src/atelier/sewing_ui.rs`, `src/atelier.rs`, `tests/cut_and_sew.rs`, `tests/drafting_tools.rs`, `docs/authoring.md`):**
+  - Added `authoring::DeleteSelection` and `authoring::delete_command` in `src/authoring.rs` so the transaction layer owns Delete target resolution in specificity order: explicit selected seam (`Command::RemoveSeam`), single-seam selected boundary (`Command::RemoveSeam`), selected internal line or internal shape (`Command::RemoveLine`), selected contour point (`Command::RemovePoint`), or selected panels (`Command::RemovePanels`). Unsewn outer edges resolve to `None` so Delete never deletes a piece unexpectedly.
+  - Wired keyboard `Delete` / `Backspace` (outside text fields, drafting, guides, graphics, and 3D trace pen), `Edit › Delete` (`CommandId::DeletePieces`), and a compact 2D selection right-click context menu (`show_board_context_menu` with **Delete**) through `delete_current_selection` -> `authoring::delete_command`. Cleared stale `selection.seam` when clicking anchors or empty 2D canvas.
+- **Per-piece appearance isolation by default (#43; `src/atelier/fabrics_ui.rs`, `src/atelier/texture_ui.rs`, `src/atelier/authoring_smoke.rs`, `docs/fabric-appearance.md`):**
+  - Extracted `FabricDraft::for_panel` (defaulting `this_piece_only: true`) and `appearance_apply_command` so editing appearance with a piece selection isolates a fabric copy (`Command::PanelFabricAppearance`) on first edit while leaving unselected pieces on the original shared fabric untouched; unchecking **This piece only** / **Selected pieces only** still edits the shared fabric for all pieces. Unchanged appearance applies remain a no-op.
+  - Updated `texture_ui.rs` texture repeat/turn edits to use `Command::PanelFabricAppearance` and `authoring_smoke.rs` `AppearanceProbe` to read the active panel's fabric ID. Physics, compiled mesh, live drape state, undo (re-sharing the original fabric), and Save/Open round-trip are preserved.
+- **Decorative zipper wording and functional seam zipper hint (#48; `src/atelier/window_tools.rs`, `src/atelier/menus.rs`, `src/atelier/commands.rs`, `src/atelier/trims_ui.rs`, `src/atelier/i18n.rs`, `scripts/zh_cn/zh/v028_d1.tsv`, `src/atelier/chinese.rs`, `docs/trims.md`):**
+  - Relabeled `CommandId::AddZipper` in Trims toolbar, menu, command descriptor, and segment trims inspector to **Decorative zipper** (`Cremallera decorativa` / `装饰拉链`), keeping key `"trims.zipper"` and adding no new tool.
+  - Updated tooltips and hints to clarify it adds a decorative single-edge zipper and explain how to create a functional seam zipper (sew the two edges, select the seam, and enable **Zipper** in its properties), with full Spanish and Simplified Chinese translations (`3682 / 3682` strict-complete, `0` fallbacks).
+- **Verification (12 December 2026):** Passed `cargo fmt --all -- --check`, `python3 scripts/zh_cn/fc_i18n_tools.py check . scripts/zh_cn/zh --strict-complete` (`3682 / 3682`, `0` fallbacks), `cargo clippy --locked --all-targets -j 6 -- -D warnings`, `cargo clippy --locked --no-default-features --all-targets -j 6 -- -D warnings`, and the full CPU test suite `cargo test --locked -j 6 --no-fail-fast -- --test-threads=4` (`216` suites, `2203` passed, `0` failed, `31` ignored; no GPU used).
+- **Limits:** right-clicking empty 2D canvas or an unselected piece body keeps opening the radial tool wheel; `CommandId::DeletePieces` retains its stable registry key `"edit.delete"` and still requires a document selection.
+
 ## v0.2.8 garment production A: darts and unfolding (`t3/v028-conf-pinzas-desdoblado`) — 12 December 2026
 
 Fixes three pattern-production defects on `t3/v028-conf-pinzas-desdoblado` (from `b9f9be7`) without altering serialized formats, UI tools, or cloth simulation:

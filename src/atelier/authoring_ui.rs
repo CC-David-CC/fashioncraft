@@ -1749,7 +1749,11 @@ impl Atelier {
         if self.template_browser_open() {
             return;
         }
-        if ctx.egui_wants_keyboard_input() || self.authoring.radial.blocked || self.quick.blocked {
+        if ctx.egui_wants_keyboard_input()
+            || self.authoring.radial.blocked
+            || self.quick.blocked
+            || self.authoring.selection.board_menu_blocked
+        {
             return;
         }
         if self.authoring.tool == Tool::WalkSeam {
@@ -1790,21 +1794,6 @@ impl Atelier {
         }
         for id in super::keymap::pressed(self.prefs.keymap, ctx) {
             self.invoke_command(id, ctx);
-        }
-        if matches!(self.authoring.tool, Tool::Edit | Tool::Sew) {
-            let seams = self.edge_seams();
-            let seam = self
-                .authoring
-                .selection
-                .seam
-                .clone()
-                .filter(|id| seams.contains(id))
-                .or_else(|| (seams.len() == 1).then(|| seams[0].clone()));
-            if let Some(id) = seam
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
-            {
-                self.remove_seam(id);
-            }
         }
         if ctx.input_mut(|i| {
             i.consume_key(

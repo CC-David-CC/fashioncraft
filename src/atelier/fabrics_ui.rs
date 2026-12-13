@@ -23,6 +23,54 @@ pub(super) struct FabricDraft {
     /// choose from.
     texture_sets: Vec<fashioncraft::garment::texture_set::TextureSet>,
 }
+
+impl FabricDraft {
+    fn for_panel(
+        template: &fashioncraft::garment::GarmentTemplate,
+        panel: &Panel,
+        fabric: &fashioncraft::garment::template::Fabric,
+    ) -> Self {
+        Self {
+            panel: panel.id.clone(),
+            name: fabric.name.clone(),
+            extension: [
+                fabrics::extension_percent(fabric.properties.warp, &fabric.properties),
+                fabrics::extension_percent(fabric.properties.weft, &fabric.properties),
+            ],
+            properties: fabric.properties.clone(),
+            preset: PRESETS
+                .iter()
+                .position(|p| p.properties() == fabric.properties),
+            all_panels: false,
+            this_piece_only: true,
+            appearance: template.fabric_appearance.get(&fabric.id).cloned(),
+            texture_sets: vec![],
+        }
+    }
+}
+
+fn appearance_apply_command(
+    template: &fashioncraft::garment::GarmentTemplate,
+    fabric: &str,
+    target_panels: Vec<String>,
+    isolate_piece: bool,
+    appearance: Option<fashioncraft::garment::appearance::FabricAppearance>,
+) -> Option<Command> {
+    if template.fabric_appearance.get(fabric) == appearance.as_ref() {
+        return None;
+    }
+    if isolate_piece {
+        Some(Command::PanelFabricAppearance {
+            panels: target_panels,
+            appearance,
+        })
+    } else {
+        Some(Command::FabricAppearance {
+            fabric: fabric.to_owned(),
+            appearance,
+        })
+    }
+}
 impl Atelier {
     pub(super) fn fabric_properties(&mut self, ui: &mut egui::Ui, panel: &Panel) {
         let ui_lang = self.prefs.language;
@@ -43,27 +91,11 @@ impl Atelier {
             .as_ref()
             .is_none_or(|d| d.panel != panel.id)
         {
-            self.authoring.fabric_draft = Some(FabricDraft {
-                panel: panel.id.clone(),
-                name: fabric.name.clone(),
-                extension: [
-                    fabrics::extension_percent(fabric.properties.warp, &fabric.properties),
-                    fabrics::extension_percent(fabric.properties.weft, &fabric.properties),
-                ],
-                properties: fabric.properties.clone(),
-                preset: PRESETS
-                    .iter()
-                    .position(|p| p.properties() == fabric.properties),
-                all_panels: false,
-                this_piece_only: false,
-                appearance: self
-                    .project
-                    .template
-                    .fabric_appearance
-                    .get(&fabric.id)
-                    .cloned(),
-                texture_sets: vec![],
-            });
+            self.authoring.fabric_draft = Some(FabricDraft::for_panel(
+                &self.project.template,
+                panel,
+                fabric,
+            ));
         }
         let mut appearance_targets = Vec::new();
         let texture_name = self
@@ -137,6 +169,7 @@ impl Atelier {
                 eyedropper: eyedropper_before,
                 language: ui_lang,
                 shared_count,
+                selected_count: target_panels.len(),
                 this_piece_only: can_isolate.then_some(&mut draft.this_piece_only),
             };
             let action = appearance_controls(
@@ -192,19 +225,19 @@ impl Atelier {
         }
         if let Some(appearance) = appearance_action {
             let fabric = fabric.id.clone();
-            if !isolate_piece
-                && self.project.template.fabric_appearance.get(&fabric) == appearance.as_ref()
-            {
-                self.status = i18n::tr(ui_lang, "Fabric appearance is unchanged").into();
-                return;
-            }
-            if isolate_piece {
-                self.edit(Command::PanelFabricAppearance {
-                    panels: target_panels,
-                    appearance,
-                });
-            } else {
-                self.edit(Command::FabricAppearance { fabric, appearance });
+            match appearance_apply_command(
+                &self.project.template,
+                &fabric,
+                target_panels,
+                isolate_piece,
+                appearance,
+            ) {
+                Some(command) => {
+                    self.edit(command);
+                }
+                None => {
+                    self.status = i18n::tr(ui_lang, "Fabric appearance is unchanged").into();
+                }
             }
             return;
         }
@@ -633,6 +666,8 @@ struct AppearanceExtras<'a> {
     language: super::i18n::Language,
     /// Number of pieces currently sharing this fabric.
     shared_count: usize,
+    /// Number of selected pieces sharing this fabric that will receive the edit.
+    selected_count: usize,
     /// Optional checkbox toggle to clone the shared fabric for the selected piece(s) only.
     this_piece_only: Option<&'a mut bool>,
 }
@@ -942,8 +977,13 @@ fn appearance_controls(
     if extras.shared_count > 1 {
         ui.small(tr("Shared by {} pieces").replace("{}", &extras.shared_count.to_string()));
         if let Some(only) = extras.this_piece_only.as_deref_mut() {
-            let checkbox = ui.checkbox(only, tr("This piece only")).on_hover_text(tr(
-                "Clone this fabric for the selected piece so other pieces keep their current look",
+            let label = if extras.selected_count > 1 {
+                "Selected pieces only"
+            } else {
+                "This piece only"
+            };
+            let checkbox = ui.checkbox(only, tr(label)).on_hover_text(tr(
+                "Clone this fabric for the selected piece so other pieces keep their current look. Uncheck to update every piece sharing this fabric.",
             ));
             #[cfg(test)]
             super::authoring_smoke::widget_harness::named(
@@ -1025,5 +1065,192 @@ mod appearance_tests {
             .unwrap();
         h.click("appearance.apply", &mut state, &mut draw).unwrap();
         assert_eq!(state.1.last(), Some(&None));
+    }
+
+    #[test]
+    fn selected_piece_appearance_defaults_to_isolation_keeps_drape_undoes_and_reloads() {
+        use fashioncraft::{
+            authoring::{self, History},
+            fitting::FittingProject,
+            garment::{GarmentTemplate, appearance::FabricAppearance, presets::GarmentKind},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let avatar = dir.path().join("avatar.obj");
+        std::fs::write(&avatar, "v 10 0 -10\nv 11 0 -10\nv 10 1 -10\nf 1 2 3\n").unwrap();
+        let mut project = FittingProject::basic(GarmentKind::Tshirt, 0, avatar);
+        project.template = GarmentTemplate::two_panel_demo();
+        let shared_fabric_id = project.template.panels[0].fabric.clone();
+        assert_eq!(project.template.panels[1].fabric, shared_fabric_id);
+
+        // Give the project a non-trivial draped state so we can prove it is never reset.
+        let mut scene = project.compile().unwrap();
+        let mut draped = scene.state.clone();
+        draped.time = 2.5;
+        draped.x[0] += glam::DVec3::new(0.015, -0.025, 0.01);
+        draped.v[0] = glam::DVec3::new(0.02, -0.03, 0.01);
+        scene.state = draped.clone();
+        project.state = Some(draped.clone());
+
+        let panel0 = project.template.panels[0].clone();
+        let fabric0 = project
+            .template
+            .fabrics
+            .iter()
+            .find(|f| f.id == panel0.fabric)
+            .unwrap()
+            .clone();
+        let mut draft = FabricDraft::for_panel(&project.template, &panel0, &fabric0);
+        let original_bytes = serde_json::to_vec(&project.template).unwrap();
+
+        // Changing color on piece 0 with default settings (without toggling any checkbox)
+        // must isolate piece 0 and leave piece 1 untouched.
+        let crimson = FabricAppearance {
+            color_srgb: [210, 40, 60],
+            roughness: 0.35,
+            ..Default::default()
+        };
+        draft.appearance = Some(crimson.clone());
+        let cmd = appearance_apply_command(
+            &project.template,
+            &fabric0.id,
+            vec![panel0.id.clone()],
+            draft.this_piece_only,
+            draft.appearance.clone(),
+        )
+        .expect("changing color must emit an appearance command");
+
+        let mut history = History::default();
+        history.record(project.template.clone());
+        let edit = authoring::apply(&project.template, cmd).unwrap();
+        assert!(!edit.reset_simulation);
+        assert!(authoring::same_physics(&project.template, &edit.template));
+        assert!(authoring::only_appearance_changed(
+            &project.template,
+            &edit.template
+        ));
+
+        // 1. Only piece 0 changes; piece 1 retains the original shared fabric and color.
+        let piece0_fabric = edit.template.panels[0].fabric.clone();
+        assert_ne!(
+            piece0_fabric, shared_fabric_id,
+            "editing one selected piece must isolate its fabric by default"
+        );
+        assert_eq!(edit.template.panels[1].fabric, shared_fabric_id);
+        assert_eq!(
+            edit.template.fabric_appearance.get(&piece0_fabric),
+            Some(&crimson)
+        );
+        assert_eq!(edit.template.fabric_appearance.get(&shared_fabric_id), None);
+
+        // 2. Installing the edit through EditorTransition keeps the compiled garment and drape.
+        let mut authoring_ui = super::authoring_ui::AuthoringUi::default();
+        let mut issue = super::issue_ui::IssueUi::default();
+        let mut dirty = false;
+        let mut generation = 7u64;
+        let mut playing = true;
+        let mut pending = true;
+        let mut metrics = None;
+        let mut grab = None;
+        let mut drag_plane = None;
+        let mut sim_error = None;
+        let mut status = String::new();
+        let retained_garment = scene.garment.clone();
+        let mut transition = super::authoring_ui::EditorTransition {
+            authoring: &mut authoring_ui,
+            project: &mut project,
+            scene: &mut scene,
+            issue: &mut issue,
+            dirty: &mut dirty,
+            generation: &mut generation,
+            playing: &mut playing,
+            pending: &mut pending,
+            metrics: &mut metrics,
+            grab: &mut grab,
+            drag_plane: &mut drag_plane,
+            simulation_error: &mut sim_error,
+            status: &mut status,
+            dt: 1. / 60.,
+        };
+        transition.install(edit);
+        assert!(std::sync::Arc::ptr_eq(
+            &retained_garment,
+            &transition.scene.garment
+        ));
+        assert_eq!(transition.scene.state.x, draped.x);
+        assert_eq!(transition.scene.state.v, draped.v);
+        assert_eq!(transition.scene.state.time, draped.time);
+        assert_eq!(*transition.generation, 7);
+        assert!(*transition.playing && *transition.pending);
+
+        // 3. Saving and reopening preserves the isolated fabrics, colors, and draped state.
+        let path = dir.path().join("isolated-appearance.clothcraft.json");
+        let mut to_save = transition.project.clone();
+        to_save.state = Some(transition.scene.state.clone());
+        to_save.save(&path).unwrap();
+        let reopened = FittingProject::load(&path).unwrap();
+        let reopened_scene = reopened.compile().unwrap();
+        assert_eq!(reopened.template.panels[0].fabric, piece0_fabric);
+        assert_eq!(reopened.template.panels[1].fabric, shared_fabric_id);
+        assert_eq!(
+            reopened.template.fabric_appearance.get(&piece0_fabric),
+            Some(&crimson)
+        );
+        assert_eq!(
+            reopened.template.fabric_appearance.get(&shared_fabric_id),
+            None
+        );
+        assert_eq!(reopened_scene.state.x, draped.x);
+        assert_eq!(reopened_scene.state.v, draped.v);
+        assert_eq!(reopened_scene.state.time, draped.time);
+
+        // 4. Undo re-shares the original fabric without resetting drape.
+        let undone = history
+            .restore(&transition.project.template, false)
+            .unwrap();
+        assert!(!undone.reset_simulation);
+        assert!(authoring::only_appearance_changed(
+            &transition.project.template,
+            &undone.template
+        ));
+        transition.install(undone);
+        assert_eq!(
+            transition.project.template.panels[0].fabric,
+            shared_fabric_id
+        );
+        assert_eq!(
+            transition.project.template.panels[1].fabric,
+            shared_fabric_id
+        );
+        assert_eq!(
+            serde_json::to_vec(&transition.project.template).unwrap(),
+            original_bytes
+        );
+        assert!(std::sync::Arc::ptr_eq(
+            &retained_garment,
+            &transition.scene.garment
+        ));
+        assert_eq!(transition.scene.state.x, draped.x);
+        assert_eq!(*transition.generation, 7);
+
+        // 5. Explicitly unchecking isolation still edits the shared fabric for every piece.
+        draft.this_piece_only = false;
+        let shared_cmd = appearance_apply_command(
+            &transition.project.template,
+            &fabric0.id,
+            vec![panel0.id.clone()],
+            draft.this_piece_only,
+            Some(crimson.clone()),
+        )
+        .expect("explicit shared-fabric edit must emit a command");
+        let shared_edit = authoring::apply(&transition.project.template, shared_cmd).unwrap();
+        assert_eq!(shared_edit.template.panels[0].fabric, shared_fabric_id);
+        assert_eq!(shared_edit.template.panels[1].fabric, shared_fabric_id);
+        assert_eq!(
+            shared_edit
+                .template
+                .fabric_appearance
+                .get(&shared_fabric_id),
+            Some(&crimson)
+        );
     }
 }

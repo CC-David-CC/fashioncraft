@@ -14,12 +14,18 @@ template versions 1 and 2; older application builds may reject the new field.
 No EXO document interchange compatibility is implied.
 
 The Fabric inspector stages custom color and roughness until **Apply appearance**.
-It changes every panel sharing that fabric. Unchecking custom appearance and
-applying restores the legacy default. Applying an unchanged value is a no-op.
-Mechanical material edits remain separate; splitting a shared mechanical fabric
-inherits its optics. Applying one mechanical fabric to all panels also assigns
-that shared fabric appearance to all of them. Clipboard capture filters unrelated optical records and
-paste distinguishes equal mechanical fabrics with different appearances.
+When a piece shares its fabric with other unselected pieces, appearance edits default
+to **This piece only** (or **Selected pieces only** when multiple pieces are selected):
+on the first edit, `Command::PanelFabricAppearance` clones the shared fabric with
+identical `FabricProperties` for the selection so unselected pieces keep their
+current look without recompiling physics or resetting the drape. Unchecking that
+option explicitly edits the shared fabric for every piece using it. Unchecking
+custom appearance and applying restores the legacy default. Applying an unchanged
+value is a no-op. Mechanical material edits remain separate; splitting a shared
+mechanical fabric inherits its optics. Applying one mechanical fabric to all panels
+also assigns that shared fabric appearance to all of them. Clipboard capture filters
+unrelated optical records and paste distinguishes equal mechanical fabrics with
+different appearances.
 
 ## Simulation and persistence
 

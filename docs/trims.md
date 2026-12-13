@@ -1,11 +1,14 @@
 # Construction trim metadata
 
-Buttons, buttonholes, zippers and topstitch rows are nonphysical construction
-annotations. The document stores stable trim and panel IDs and local material
-coordinates in metres. Buttonholes are line segments; zipper and topstitch
-paths are polylines. Topstitches can describe one to eight rows. Paths are
-bounded, finite and have no zero-length consecutive segment. These records do
-not validate containment, sew fabric, create fasteners or affect contacts.
+Buttons, buttonholes, decorative zippers and topstitch rows are nonphysical
+construction annotations. The document stores stable trim and panel IDs and local
+material coordinates in metres. Buttonholes are line segments; decorative zipper and
+topstitch paths are polylines placed along a single selected edge. Topstitches can
+describe one to eight rows. Paths are bounded, finite and have no zero-length
+consecutive segment. These records do not validate containment, sew fabric, create
+fasteners or affect contacts. For a functional seam zipper whose slider opens and
+closes the stitched span during simulation, sew the two boundaries, select the seam,
+and enable **Zipper** in the seam's properties (`Command::SetSeamZipper`).
 
 The authoring API can create, update and remove trims with undo/redo. Empty
 lists are omitted so older documents remain readable. Duplicating or pasting a
