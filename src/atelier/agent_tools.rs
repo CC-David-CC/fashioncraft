@@ -724,74 +724,7 @@ impl Atelier {
 
     /// Select what an agent named, as clicks would. Returns the selection.
     fn agent_select(&mut self, args: &Value) -> Result<Value, String> {
-        let template = &self.project.template;
-        if args.get("clear").and_then(Value::as_bool) == Some(true) {
-            let a = &mut self.authoring;
-            a.selected = None;
-            a.selection.panels.clear();
-            a.selection.seam = None;
-            a.edge = None;
-            a.anchor = None;
-            a.board.selection.clear();
-            a.board.selection_panel = None;
-            a.board.point_groups.clear();
-        }
-        if let Some(ids) = args.get("pieces").and_then(Value::as_array) {
-            let ids: Vec<String> = ids
-                .iter()
-                .map(|v| {
-                    agent_ops::find_piece(template, v.as_str().unwrap_or("")).map(|p| p.id.clone())
-                })
-                .collect::<Result<_, _>>()?;
-            self.authoring.selection.panels = ids.iter().cloned().collect();
-            self.authoring.selected = ids.first().cloned();
-        }
-        if let Some(key) = args.get("piece").and_then(Value::as_str) {
-            let panel = agent_ops::find_piece(template, key)?;
-            let id = panel.id.clone();
-            if let Some(segment) = args.get("segment").and_then(Value::as_str) {
-                let polygon = panel.polygon.as_ref();
-                let known = polygon.is_some_and(|q| {
-                    q.edges.iter().any(|e| e == segment) || q.lines.iter().any(|l| l.id == segment)
-                });
-                if !known {
-                    return Err(format!(
-                        "Piece {id} has no segment or internal line '{segment}': see piece_detail"
-                    ));
-                }
-                self.authoring.edge = Some(BoundaryRef {
-                    reversed: false,
-                    panel: id.clone(),
-                    side: Side::Top,
-                    edge: Some(segment.to_owned()),
-                    range: [0., 1.],
-                });
-            }
-            if let Some(k) = args.get("point").and_then(Value::as_u64) {
-                let k = k as usize;
-                let n = panel.polygon.as_ref().map_or(0, |q| q.points.len());
-                if k >= n {
-                    return Err(format!(
-                        "Piece {id} has points 0 to {}",
-                        n.saturating_sub(1)
-                    ));
-                }
-                self.authoring.anchor = Some((id.clone(), k));
-                self.authoring.board.selection_panel = Some(id.clone());
-                self.authoring.board.selection = vec![k];
-            }
-            self.authoring.selected = Some(id.clone());
-            self.authoring.selection.panels = [id].into_iter().collect();
-        }
-        if let Some(seam) = args.get("seam").and_then(Value::as_str) {
-            let spec = template
-                .seams
-                .iter()
-                .find(|s| s.id == seam)
-                .ok_or_else(|| format!("No seam '{seam}': see scene_summary"))?;
-            self.authoring.edge = Some(spec.a.clone());
-            self.authoring.selection.seam = Some(seam.to_owned());
-        }
+        apply_agent_select(&self.project.template, &mut self.authoring, args)?;
         Ok(self.selection_json())
     }
 
@@ -1371,4 +1304,95 @@ fn picture_result(mut picture: image::RgbaImage, whole_window: bool) -> Result<T
         ],
         is_error: false,
     })
+}
+
+pub(super) fn apply_agent_select(
+    template: &fashioncraft::garment::GarmentTemplate,
+    authoring: &mut AuthoringUi,
+    args: &Value,
+) -> Result<(), String> {
+    let clear_specific = |a: &mut AuthoringUi| {
+        a.selection.seam = None;
+        a.selection.seam_card = None;
+        a.selection.board_menu = None;
+        a.edge = None;
+        a.anchor = None;
+        a.board.selection.clear();
+        a.board.selection_panel = None;
+        a.board.point_groups.clear();
+    };
+    if args.get("clear").and_then(Value::as_bool) == Some(true) {
+        authoring.selected = None;
+        authoring.selection.panels.clear();
+        clear_specific(authoring);
+    }
+    if let Some(ids) = args.get("pieces").and_then(Value::as_array) {
+        let ids: Vec<String> = ids
+            .iter()
+            .map(|v| {
+                agent_ops::find_piece(template, v.as_str().unwrap_or("")).map(|p| p.id.clone())
+            })
+            .collect::<Result<_, _>>()?;
+        clear_specific(authoring);
+        authoring.selection.panels = ids.iter().cloned().collect();
+        authoring.selected = ids.first().cloned();
+    }
+    if let Some(key) = args.get("piece").and_then(Value::as_str) {
+        let panel = agent_ops::find_piece(template, key)?;
+        let id = panel.id.clone();
+        let next_edge = if let Some(segment) = args.get("segment").and_then(Value::as_str) {
+            let polygon = panel.polygon.as_ref();
+            let known = polygon.is_some_and(|q| {
+                q.edges.iter().any(|e| e == segment) || q.lines.iter().any(|l| l.id == segment)
+            });
+            if !known {
+                return Err(format!(
+                    "Piece {id} has no segment or internal line '{segment}': see piece_detail"
+                ));
+            }
+            Some(BoundaryRef {
+                reversed: false,
+                panel: id.clone(),
+                side: Side::Top,
+                edge: Some(segment.to_owned()),
+                range: [0., 1.],
+            })
+        } else {
+            None
+        };
+        let next_point = if let Some(k) = args.get("point").and_then(Value::as_u64) {
+            let k = k as usize;
+            let n = panel.polygon.as_ref().map_or(0, |q| q.points.len());
+            if k >= n {
+                return Err(format!(
+                    "Piece {id} has points 0 to {}",
+                    n.saturating_sub(1)
+                ));
+            }
+            Some(k)
+        } else {
+            None
+        };
+        clear_specific(authoring);
+        authoring.edge = next_edge;
+        if let Some(k) = next_point {
+            authoring.anchor = Some((id.clone(), k));
+            authoring.board.selection_panel = Some(id.clone());
+            authoring.board.selection = vec![k];
+        }
+        authoring.selected = Some(id.clone());
+        authoring.selection.panels = [id].into_iter().collect();
+    }
+    if let Some(seam) = args.get("seam").and_then(Value::as_str) {
+        let spec = template
+            .seams
+            .iter()
+            .find(|s| s.id == seam)
+            .ok_or_else(|| format!("No seam '{seam}': see scene_summary"))?;
+        authoring.edge = Some(spec.a.clone());
+        authoring.selection.seam = Some(seam.to_owned());
+        authoring.selection.seam_card = None;
+        authoring.selection.board_menu = None;
+    }
+    Ok(())
 }

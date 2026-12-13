@@ -1597,11 +1597,14 @@ impl HeadlessSession {
                     agent_ops::find_piece(template, v.as_str().unwrap_or("")).map(|p| p.id.clone())
                 })
                 .collect::<Result<_, _>>()?;
+            self.selection.segment = None;
+            self.selection.point = None;
+            self.selection.seam = None;
         }
         if let Some(key) = args.get("piece").and_then(Value::as_str) {
             let panel = agent_ops::find_piece(template, key)?;
             let id = panel.id.clone();
-            if let Some(segment) = args.get("segment").and_then(Value::as_str) {
+            let next_segment = if let Some(segment) = args.get("segment").and_then(Value::as_str) {
                 let known = panel.polygon.as_ref().is_some_and(|q| {
                     q.edges.iter().any(|e| e == segment) || q.lines.iter().any(|l| l.id == segment)
                 });
@@ -1610,9 +1613,11 @@ impl HeadlessSession {
                         "Piece {id} has no segment or internal line '{segment}': see piece_detail"
                     ));
                 }
-                self.selection.segment = Some((id.clone(), segment.to_owned()));
-            }
-            if let Some(k) = args.get("point").and_then(Value::as_u64) {
+                Some((id.clone(), segment.to_owned()))
+            } else {
+                None
+            };
+            let next_point = if let Some(k) = args.get("point").and_then(Value::as_u64) {
                 let n = panel.polygon.as_ref().map_or(0, |q| q.points.len());
                 if k as usize >= n {
                     return Err(format!(
@@ -1620,8 +1625,13 @@ impl HeadlessSession {
                         n.saturating_sub(1)
                     ));
                 }
-                self.selection.point = Some((id.clone(), k as usize));
-            }
+                Some((id.clone(), k as usize))
+            } else {
+                None
+            };
+            self.selection.segment = next_segment;
+            self.selection.point = next_point;
+            self.selection.seam = None;
             self.selection.pieces = vec![id];
         }
         if let Some(seam) = args.get("seam").and_then(Value::as_str) {

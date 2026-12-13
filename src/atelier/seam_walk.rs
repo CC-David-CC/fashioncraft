@@ -133,7 +133,8 @@ impl Atelier {
     pub(in super::super) fn start_seam_walk(&mut self, seam_id: String) {
         self.set_authoring_tool(Tool::WalkSeam, false);
         self.authoring.seam_walk.start(&seam_id);
-        self.authoring.selection.seam = Some(seam_id.clone());
+        self.authoring
+            .select_seam_in(&self.project.template, seam_id.clone());
         if self.prefs.workspace.mode == super::super::layout::ViewMode::Garment {
             self.prefs.workspace.mode = super::super::layout::ViewMode::Split;
         }
@@ -257,7 +258,8 @@ impl Atelier {
                 self.authoring.seam_walk.start(&seam_id);
                 self.authoring.seam_walk.walked_m = s;
                 self.authoring.seam_walk.last_pointer = Some(pos);
-                self.authoring.selection.seam = Some(seam_id);
+                self.authoring
+                    .select_seam_in(&self.project.template, seam_id);
                 return;
             }
         }

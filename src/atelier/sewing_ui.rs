@@ -639,6 +639,16 @@ impl Atelier {
         pointer: egui::Pos2,
         in_3d: bool,
     ) -> f64 {
+        if !in_3d {
+            return super::board::board_boundary_parameter(
+                &self.project.template,
+                &self.scene.garment,
+                &self.authoring.board,
+                edge,
+                rect,
+                pointer,
+            );
+        }
         let Some(i) = self
             .scene
             .garment

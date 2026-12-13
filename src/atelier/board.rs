@@ -1636,14 +1636,7 @@ impl Atelier {
         }
     }
     pub(super) fn board_angle(&self, i: usize) -> f64 {
-        let panel = &self.project.template.panels[i];
-        self.authoring
-            .board
-            .rotation
-            .as_ref()
-            .filter(|(id, _)| id == &panel.id)
-            .map(|(_, angle)| *angle)
-            .unwrap_or(panel.layout_rotation_degrees)
+        board_angle_in(&self.project.template, &self.authoring.board, i)
     }
     fn rotation_handle(&self, i: usize) -> DVec2 {
         let p = &self.project.template.panels[i];
@@ -1661,23 +1654,7 @@ impl Atelier {
         Some(self.authoring.board.screen(rect, world)).filter(|p| rect.shrink(4.).contains(*p))
     }
     pub(super) fn board_origin(&self, i: usize) -> DVec2 {
-        let p = &self.project.template.panels[i];
-        if let Some((_, origin)) = self
-            .authoring
-            .board
-            .group_layout
-            .iter()
-            .find(|(id, _)| id == &p.id)
-        {
-            return *origin;
-        }
-        self.authoring
-            .board
-            .layout
-            .as_ref()
-            .filter(|(id, _)| id == &p.id)
-            .map(|(_, p)| *p)
-            .unwrap_or_else(|| authoring::layout(&self.project.template, i))
+        board_origin_in(&self.project.template, &self.authoring.board, i)
     }
     /// Front view of the avatar at the 2D board origin, behind the pieces. Opaque fill: front
     /// and back faces overlap without darkening. Presentation only.
@@ -3089,10 +3066,9 @@ impl Atelier {
             })
             .collect();
         // The single "primary" point stays available to numeric entry.
-        self.authoring.anchor = Some((panel.id.clone(), k));
-        // Grabbing a point is a point edit: no boundary stays selected, so Del
+        // Grabbing a point is a point edit: no boundary or seam stays selected, so Del
         // cannot be ambiguous between "remove the seam" and "remove the point".
-        self.authoring.edge = None;
+        self.authoring.focus_point_drag(panel.id.clone(), k);
         let mut indices: Vec<usize> = if self.authoring.board.selection.is_empty() {
             vec![k]
         } else {
@@ -3236,7 +3212,7 @@ impl Atelier {
                     let id = panel.id.clone();
                     let polygon = panel.polygon.clone();
                     if matches!(hit.part, Part::Body) {
-                        self.authoring.edge = None;
+                        self.authoring.focus_body_drag();
                         if !self.panel_selected(&id) {
                             self.select_panel(id.clone(), ctx.input(|i| i.modifiers.shift));
                         }
@@ -3441,25 +3417,15 @@ impl Atelier {
         let Some(hit) = self.board_hit(rect, at) else {
             return false;
         };
-        let t = match &hit.part {
-            Part::Edge(k) => self.project.template.panels[hit.index]
-                .polygon
-                .as_ref()
-                .and_then(|p| p.edges.get(*k))
-                .cloned()
-                .map(|name| {
-                    let reference = BoundaryRef {
-                        reversed: false,
-                        panel: self.project.template.panels[hit.index].id.clone(),
-                        side: Side::Top,
-                        edge: Some(name),
-                        range: [0., 1.],
-                    };
-                    self.boundary_parameter(&reference, rect, at, false)
-                })
-                .unwrap_or(0.5),
-            _ => 0.5,
-        };
+        let t = board_context_menu_parameter(
+            &self.project.template,
+            &self.scene.garment,
+            &self.authoring.board,
+            hit.index,
+            &hit.part,
+            rect,
+            at,
+        );
         let panel_id = self.project.template.panels[hit.index].id.clone();
         let selected_line_on_panel = self
             .selected_internal_line()
@@ -5791,6 +5757,129 @@ fn seam_at_boundary(
         .map(|s| s.id.clone())
 }
 
+pub(super) fn board_angle_in(
+    template: &fashioncraft::garment::GarmentTemplate,
+    board: &Board,
+    i: usize,
+) -> f64 {
+    let panel = &template.panels[i];
+    board
+        .rotation
+        .as_ref()
+        .filter(|(id, _)| id == &panel.id)
+        .map(|(_, angle)| *angle)
+        .unwrap_or(panel.layout_rotation_degrees)
+}
+
+pub(super) fn board_origin_in(
+    template: &fashioncraft::garment::GarmentTemplate,
+    board: &Board,
+    i: usize,
+) -> DVec2 {
+    let p = &template.panels[i];
+    if let Some((_, origin)) = board.group_layout.iter().find(|(id, _)| id == &p.id) {
+        return *origin;
+    }
+    board
+        .layout
+        .as_ref()
+        .filter(|(id, _)| id == &p.id)
+        .map(|(_, p)| *p)
+        .unwrap_or_else(|| authoring::layout(template, i))
+}
+
+pub(super) fn board_boundary_parameter(
+    template: &fashioncraft::garment::GarmentTemplate,
+    garment: &fashioncraft::garment::CompiledGarment,
+    board: &Board,
+    edge: &BoundaryRef,
+    rect: egui::Rect,
+    pointer: egui::Pos2,
+) -> f64 {
+    let Some(i) = garment.panels.iter().position(|p| p.id == edge.panel) else {
+        return 0.;
+    };
+    let panel = &garment.panels[i];
+    let ids = if let Some(name) = &edge.edge {
+        panel.boundaries.get(name).cloned().unwrap_or_default()
+    } else {
+        template.panels[i].boundary_vertices(edge.side, panel.vertices.start)
+    };
+    let origin = board_origin_in(template, board, i);
+    let angle = board_angle_in(template, board, i);
+    let project = |id: usize| {
+        board.screen(
+            rect,
+            origin + fashioncraft::authoring::rotate_2d(garment.mesh.uv[id], angle),
+        )
+    };
+    let mut total = 0.;
+    let mut best = (f32::INFINITY, 0.);
+    for pair in ids.windows(2) {
+        let length = garment.mesh.uv[pair[0]].distance(garment.mesh.uv[pair[1]]);
+        let (a, b) = (project(pair[0]), project(pair[1]));
+        let v = b - a;
+        let t = ((pointer - a).dot(v) / v.length_sq().max(1e-12)).clamp(0., 1.);
+        let distance = pointer.distance(a + v * t);
+        if distance < best.0 {
+            best = (distance, total + length * f64::from(t));
+        }
+        total += length;
+    }
+    if total > 0. {
+        (best.1 / total).clamp(0., 1.)
+    } else {
+        0.
+    }
+}
+
+pub(super) fn board_context_menu_boundary_ref(
+    template: &fashioncraft::garment::GarmentTemplate,
+    panel_index: usize,
+    part: &Part,
+) -> Option<BoundaryRef> {
+    let panel = &template.panels[panel_index];
+    let name = match part {
+        Part::Edge(k) => panel.polygon.as_ref()?.edges.get(*k).cloned(),
+        Part::Path(name)
+            if panel
+                .polygon
+                .as_ref()
+                .is_some_and(|p| p.lines.iter().any(|l| l.id == *name)) =>
+        {
+            Some(name.clone())
+        }
+        Part::LineAnchor(line, _) | Part::LineHandle(line, _) => panel
+            .polygon
+            .as_ref()?
+            .lines
+            .get(*line)
+            .map(|l| l.id.clone()),
+        _ => None,
+    }?;
+    Some(BoundaryRef {
+        reversed: false,
+        panel: panel.id.clone(),
+        side: Side::Top,
+        edge: Some(name),
+        range: [0., 1.],
+    })
+}
+
+pub(super) fn board_context_menu_parameter(
+    template: &fashioncraft::garment::GarmentTemplate,
+    garment: &fashioncraft::garment::CompiledGarment,
+    board: &Board,
+    panel_index: usize,
+    part: &Part,
+    rect: egui::Rect,
+    at: egui::Pos2,
+) -> f64 {
+    board_context_menu_boundary_ref(template, panel_index, part)
+        .map(|reference| board_boundary_parameter(template, garment, board, &reference, rect, at))
+        .unwrap_or(0.5)
+}
+
 pub(super) fn apply_board_context_menu_hit(
     template: &fashioncraft::garment::GarmentTemplate,
     authoring: &mut AuthoringUi,
@@ -7156,5 +7245,338 @@ mod tests {
             "Free sewing mode: right-click on internal line must not touch draft"
         );
         assert!(free.ends.is_empty());
+    }
+
+    #[test]
+    fn point_drag_and_body_drag_clear_stale_seam_so_delete_acts_on_dragged_target() {
+        use super::super::selection::{DeleteResolution, resolve_delete_for};
+        use fashioncraft::authoring::{self, Command};
+        use fashioncraft::garment::meshing::MeshingSettings;
+        // Pentagon (5 corners) + rectangle joined by seam S on pentagon edge_0 <-> rect edge_0.
+        // Corner 3 of the pentagon is untouched by seam S and therefore freely deletable.
+        let mut template = fashioncraft::garment::GarmentTemplate::two_panel_demo();
+        let fabric = template.fabrics[0].id.clone();
+        template = authoring::apply(
+            &template,
+            Command::Polygon {
+                points: vec![
+                    DVec2::new(0.0, 0.0),
+                    DVec2::new(0.4, 0.0),
+                    DVec2::new(0.45, 0.25),
+                    DVec2::new(0.2, 0.45),
+                    DVec2::new(-0.05, 0.25),
+                ],
+                tangents: vec![],
+                meshing: MeshingSettings {
+                    target_edge_m: 0.05,
+                    ..Default::default()
+                },
+                fabric: fabric.clone(),
+                replace: true,
+            },
+        )
+        .unwrap()
+        .template;
+        template = authoring::apply(
+            &template,
+            Command::Polygon {
+                points: vec![
+                    DVec2::new(0.7, 0.0),
+                    DVec2::new(1.1, 0.0),
+                    DVec2::new(1.1, 0.4),
+                    DVec2::new(0.7, 0.4),
+                ],
+                tangents: vec![],
+                meshing: MeshingSettings {
+                    target_edge_m: 0.05,
+                    ..Default::default()
+                },
+                fabric,
+                replace: false,
+            },
+        )
+        .unwrap()
+        .template;
+        let panel_a = template.panels[0].id.clone();
+        let panel_b = template.panels[1].id.clone();
+        let edge_a0 = BoundaryRef {
+            reversed: false,
+            panel: panel_a.clone(),
+            side: Side::Top,
+            edge: Some(template.panels[0].polygon.as_ref().unwrap().edges[0].clone()),
+            range: [0., 1.],
+        };
+        let edge_b0 = BoundaryRef {
+            reversed: false,
+            panel: panel_b.clone(),
+            side: Side::Top,
+            edge: Some(template.panels[1].polygon.as_ref().unwrap().edges[0].clone()),
+            range: [0., 1.],
+        };
+        template = authoring::apply(
+            &template,
+            Command::Sew {
+                a: edge_a0.clone(),
+                b: edge_b0,
+                reverse: true,
+                ease: false,
+            },
+        )
+        .unwrap()
+        .template;
+        let seam_id = template.seams[0].id.clone();
+
+        // A. Click sewn edge, then drag a free contour point (corner 3): Del must remove corner 3, not seam S.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            edge: Some(edge_a0.clone()),
+            ..Default::default()
+        };
+        authoring.selection.seam = Some(seam_id.clone());
+        authoring.selection.seam_card = Some(egui::pos2(10., 10.));
+        authoring.focus_point_drag(panel_a.clone(), 3);
+        assert!(
+            authoring.selection.seam.is_none(),
+            "begin_point_drag must clear stale selection.seam"
+        );
+        assert!(authoring.selection.seam_card.is_none());
+        let res = resolve_delete_for(&template, &authoring, true, true, i18n::Language::English);
+        assert!(
+            matches!(&res, DeleteResolution::Command(cmd) if matches!(cmd.as_ref(), Command::RemovePoint { panel, point } if panel == &panel_a && *point == 3)),
+            "Del after dragging free point 3 must remove point 3, not seam {seam_id}; got {res:?}"
+        );
+
+        // B. Dragging a blocked point (corner 0 on seam S) must report delete_blocked, not delete seam S.
+        let expected_blocked = delete_blocked_in(&template, &panel_a, 0).unwrap();
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            edge: Some(edge_a0.clone()),
+            ..Default::default()
+        };
+        authoring.selection.seam = Some(seam_id.clone());
+        authoring.focus_point_drag(panel_a.clone(), 0);
+        let res_blocked =
+            resolve_delete_for(&template, &authoring, true, true, i18n::Language::English);
+        assert!(
+            matches!(&res_blocked, DeleteResolution::Blocked(reason) if reason == &expected_blocked),
+            "Del after dragging blocked point 0 must report delete_blocked, not delete seam {seam_id}; got {res_blocked:?}"
+        );
+
+        // C. Dragging the body of the already-selected piece after clicking a sewn edge:
+        // Del must delete the dragged piece, not the stale seam.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            edge: Some(edge_a0),
+            ..Default::default()
+        };
+        authoring.selection.seam = Some(seam_id.clone());
+        authoring.selection.seam_card = Some(egui::pos2(10., 10.));
+        authoring.focus_body_drag();
+        assert!(
+            authoring.selection.seam.is_none(),
+            "dragging an already-selected piece body must clear stale selection.seam"
+        );
+        assert!(authoring.selection.seam_card.is_none());
+        let res_body =
+            resolve_delete_for(&template, &authoring, true, true, i18n::Language::English);
+        assert!(
+            matches!(&res_body, DeleteResolution::Command(cmd) if matches!(cmd.as_ref(), Command::RemovePanels { panels } if panels == &[panel_a])),
+            "Del after dragging piece body must remove the dragged piece, not seam {seam_id}; got {res_body:?}"
+        );
+    }
+
+    #[test]
+    fn right_click_on_internal_line_uses_cursor_parameter_to_select_seam_under_cursor() {
+        use super::super::selection::{DeleteResolution, resolve_delete_for};
+        use fashioncraft::authoring::{self, Command};
+        use fashioncraft::garment::meshing::MeshingSettings;
+        // Panel A has an internal line from x=0.10 to x=0.50 (length 0.40 m).
+        // Panel B (0.20 m wide) is sewn to [0.5, 1.0] (seam_second) FIRST and [0.0, 0.5] (seam_first) SECOND,
+        // so t=0.5 would pick seam_second whereas cursor at t≈0.25 must pick seam_first and t≈0.75 seam_second.
+        let mut template = fashioncraft::garment::GarmentTemplate::two_panel_demo();
+        let fabric = template.fabrics[0].id.clone();
+        template = authoring::apply(
+            &template,
+            Command::Polygon {
+                points: vec![
+                    DVec2::new(0.0, 0.0),
+                    DVec2::new(0.6, 0.0),
+                    DVec2::new(0.6, 0.5),
+                    DVec2::new(0.0, 0.5),
+                ],
+                tangents: vec![],
+                meshing: MeshingSettings {
+                    target_edge_m: 0.05,
+                    ..Default::default()
+                },
+                fabric: fabric.clone(),
+                replace: true,
+            },
+        )
+        .unwrap()
+        .template;
+        template = authoring::apply(
+            &template,
+            Command::Polygon {
+                points: vec![
+                    DVec2::new(0.8, 0.0),
+                    DVec2::new(1.0, 0.0),
+                    DVec2::new(1.0, 0.2),
+                    DVec2::new(0.8, 0.2),
+                ],
+                tangents: vec![],
+                meshing: MeshingSettings {
+                    target_edge_m: 0.05,
+                    ..Default::default()
+                },
+                fabric,
+                replace: false,
+            },
+        )
+        .unwrap()
+        .template;
+        let panel_a = template.panels[0].id.clone();
+        let panel_b = template.panels[1].id.clone();
+        template = authoring::apply(
+            &template,
+            Command::InternalLine {
+                panel: panel_a.clone(),
+                points: vec![DVec2::new(0.10, 0.25), DVec2::new(0.50, 0.25)],
+                tangents: vec![DVec2::ZERO; 2],
+            },
+        )
+        .unwrap()
+        .template;
+        let line_id = template.panels[0].polygon.as_ref().unwrap().lines[0]
+            .id
+            .clone();
+        let b_edge_top = template.panels[1].polygon.as_ref().unwrap().edges[0].clone();
+        let b_edge_bot = template.panels[1].polygon.as_ref().unwrap().edges[2].clone();
+        // Add [0.5, 1.0] first, then [0.0, 0.5] second.
+        template = authoring::apply(
+            &template,
+            Command::Sew {
+                a: BoundaryRef {
+                    reversed: false,
+                    panel: panel_a.clone(),
+                    side: Side::Top,
+                    edge: Some(line_id.clone()),
+                    range: [0.5, 1.0],
+                },
+                b: BoundaryRef {
+                    reversed: false,
+                    panel: panel_b.clone(),
+                    side: Side::Top,
+                    edge: Some(b_edge_top),
+                    range: [0., 1.],
+                },
+                reverse: false,
+                ease: false,
+            },
+        )
+        .unwrap()
+        .template;
+        let seam_second = template.seams[0].id.clone();
+        template = authoring::apply(
+            &template,
+            Command::Sew {
+                a: BoundaryRef {
+                    reversed: false,
+                    panel: panel_a.clone(),
+                    side: Side::Top,
+                    edge: Some(line_id.clone()),
+                    range: [0.0, 0.5],
+                },
+                b: BoundaryRef {
+                    reversed: false,
+                    panel: panel_b,
+                    side: Side::Top,
+                    edge: Some(b_edge_bot),
+                    range: [0., 1.],
+                },
+                reverse: false,
+                ease: false,
+            },
+        )
+        .unwrap()
+        .template;
+        let seam_first = template.seams[1].id.clone();
+
+        let garment = template.compile().unwrap();
+        let board = Board::default();
+        let rect = canvas(800., 600.);
+        let origin = board_origin_in(&template, &board, 0);
+        let angle = board_angle_in(&template, &board, 0);
+        let screen_at = |uv: DVec2| board.screen(rect, origin + authoring::rotate_2d(uv, angle));
+
+        // Cursor at t ≈ 0.25 (x = 0.20 on [0.10, 0.50]).
+        let at_quarter = screen_at(DVec2::new(0.20, 0.25));
+        let t_quarter = board_context_menu_parameter(
+            &template,
+            &garment,
+            &board,
+            0,
+            &Part::Path(line_id.clone()),
+            rect,
+            at_quarter,
+        );
+        assert!(
+            (t_quarter - 0.25).abs() < 0.05,
+            "expected t ≈ 0.25 on internal line, got {t_quarter}"
+        );
+        let mut authoring = AuthoringUi::default();
+        assert!(apply_board_context_menu_hit(
+            &template,
+            &mut authoring,
+            0,
+            &Part::Path(line_id.clone()),
+            t_quarter,
+            at_quarter,
+            false,
+        ));
+        assert_eq!(
+            authoring.selection.seam.as_deref(),
+            Some(seam_first.as_str()),
+            "right-click at t≈0.25 must select the [0, 0.5] seam"
+        );
+        let del_quarter =
+            resolve_delete_for(&template, &authoring, true, true, i18n::Language::English);
+        assert!(
+            matches!(&del_quarter, DeleteResolution::Command(cmd) if matches!(cmd.as_ref(), Command::RemoveSeam { seam } if seam == &seam_first)),
+            "Delete after right-click at t≈0.25 must remove [0, 0.5] seam; got {del_quarter:?}"
+        );
+
+        // Cursor at t ≈ 0.75 (x = 0.40 on [0.10, 0.50]).
+        let at_three_quarters = screen_at(DVec2::new(0.40, 0.25));
+        let t_three_quarters = board_context_menu_parameter(
+            &template,
+            &garment,
+            &board,
+            0,
+            &Part::Path(line_id.clone()),
+            rect,
+            at_three_quarters,
+        );
+        assert!(
+            (t_three_quarters - 0.75).abs() < 0.05,
+            "expected t ≈ 0.75 on internal line, got {t_three_quarters}"
+        );
+        assert!(apply_board_context_menu_hit(
+            &template,
+            &mut authoring,
+            0,
+            &Part::Path(line_id),
+            t_three_quarters,
+            at_three_quarters,
+            false,
+        ));
+        assert_eq!(
+            authoring.selection.seam.as_deref(),
+            Some(seam_second.as_str()),
+            "right-click at t≈0.75 must select the [0.5, 1.0] seam"
+        );
     }
 }
