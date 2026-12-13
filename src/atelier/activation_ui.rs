@@ -246,7 +246,6 @@ impl Atelier {
             .into();
             return;
         }
-        self.cancel_preview();
         self.playing = false;
         let garment = self.scene.garment.clone();
         let surface = &self.scene.collider.surface;
@@ -282,18 +281,24 @@ impl Atelier {
                 .flat_map(|s| s.references().map(|r| r.panel.as_str()))
                 .filter(|p| p != id && !ids.iter().any(|i| i == p))
                 .collect();
-            let Some(laid) = transfer::superimpose_panel(
-                &self.project.template,
-                &garment,
+            let triangles: Vec<[usize; 3]> = garment
+                .panels
+                .iter()
+                .filter(|p| partners.contains(p.id.as_str()))
+                .flat_map(|p| garment.mesh.triangles[p.triangles.clone()].iter())
+                .map(|t| t.vertices)
+                .collect();
+            if triangles.is_empty() {
+                continue;
+            }
+            let laid = transfer::superimpose_positions(
+                &self.scene.state.x[range.vertices.clone()],
                 &self.scene.state.x,
-                id,
-                &partners,
+                &triangles,
                 axis,
                 over,
                 self.settings.contact.radius * 2. + 0.002,
-            ) else {
-                continue;
-            };
+            );
             for (v, p) in range.vertices.clone().zip(laid) {
                 candidate.x[v] = p;
                 candidate.v[v] = DVec3::ZERO;
@@ -317,10 +322,6 @@ impl Atelier {
         self.generation += 1;
         self.metrics = None;
         self.grab = None;
-        self.drag_plane = None;
-        self.simulation_error = None;
-        self.agent.blocker = None;
-        self.document.dirty = true;
         let what = super::garment_display::counted(moved, "piece", "pieces");
         self.status = format!(
             "{what} laid {} the pieces they are sewn to · simulate to settle",
@@ -470,7 +471,6 @@ impl Atelier {
         let [panel] = ids.as_slice() else {
             return Err("Select one piece sewn to another".into());
         };
-        self.cancel_preview();
         let garment = self.scene.garment.clone();
         let placed = transfer::superimpose_side(
             &self.project.template,
@@ -503,10 +503,6 @@ impl Atelier {
         self.generation += 1;
         self.metrics = None;
         self.grab = None;
-        self.drag_plane = None;
-        self.simulation_error = None;
-        self.agent.blocker = None;
-        self.document.dirty = true;
         self.status = "Piece laid beside the piece it is sewn to · simulate to settle".into();
         Ok(())
     }
