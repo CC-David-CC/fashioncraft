@@ -597,6 +597,29 @@ fn a_cape_hangs_from_over_the_shoulders_open_in_front() {
 /// settings) for `seconds` on the CPU; returns each seam's widest gap, metres, and the check's
 /// report.
 fn drape_and_check(t: &GarmentTemplate, seconds: f64) -> (Vec<(String, f64)>, Value) {
+    drape_and_check_from(t, seconds, None)
+}
+
+/// Seeded noise (splitmix64): uniform in [−1, 1), the same stream on every platform.
+struct Noise(u64);
+impl Noise {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        (z >> 11) as f64 / (1u64 << 52) as f64 - 1.
+    }
+}
+
+/// [`drape_and_check`], its starting positions first moved by seeded noise of at most `amp`
+/// metres per coordinate when given `Some((seed, amp))`; the start must still be clear.
+fn drape_and_check_from(
+    t: &GarmentTemplate,
+    seconds: f64,
+    noise: Option<(u64, f64)>,
+) -> (Vec<(String, f64)>, Value) {
     let avatar = mannequin();
     let body = Body::measure(&avatar.0, &avatar.1).unwrap();
     let mut project = FittingProject::basic(GarmentKind::Tshirt, 2, mannequin_path());
@@ -604,6 +627,13 @@ fn drape_and_check(t: &GarmentTemplate, seconds: f64) -> (Vec<(String, f64)>, Va
     let scene = project.compile().unwrap();
     let garment = scene.garment.clone();
     let mut state = scene.state.clone();
+    if let Some((seed, amp)) = noise {
+        let mut n = Noise(seed);
+        for x in &mut state.x {
+            *x += DVec3::new(n.next(), n.next(), n.next()) * amp;
+        }
+        check_vbd_initialization(garment.clone(), &scene.collider.surface, &state).unwrap();
+    }
     let mut solver =
         VbdSolver::new(garment.clone(), Some(&scene.collider.surface), &state).unwrap();
     let settings = VbdSettings {
@@ -670,6 +700,122 @@ fn the_bomber_and_the_raglan_hoodie_close_every_seam_on_the_cpu() {
 /// The colour-blocked leotard of GarmentSpec v2, draped on the CPU until it rests (at most 10
 /// simulated seconds; it rested after 7 in the release spec bench), passes the check: every seam closed, no cloth in the
 /// body, no strained area past the stretch knit's limit.
+/// Seeded perturbations of a drape's starting positions, uniform per coordinate, fixed before
+/// any of them was draped (12 December 2026): seeds 1 to 8 at 1e-9 m and at 1e-6 m, far below
+/// the solver's own error and the size of the last-binary-digit differences between platforms'
+/// sines. The default suite drapes the first only: each 0.5 s drape costs about a minute of
+/// CPU in the dev profile.
+const PERTURBATIONS: [(u64, f64); 16] = [
+    (1, 1e-9),
+    (2, 1e-9),
+    (3, 1e-9),
+    (4, 1e-9),
+    (5, 1e-9),
+    (6, 1e-9),
+    (7, 1e-9),
+    (8, 1e-9),
+    (1, 1e-6),
+    (2, 1e-6),
+    (3, 1e-6),
+    (4, 1e-6),
+    (5, 1e-6),
+    (6, 1e-6),
+    (7, 1e-6),
+    (8, 1e-6),
+];
+const DEFAULT_PERTURBATIONS: [(u64, f64); 1] = [(1, 1e-9)];
+
+/// The widest seam of `spec` draped 0.5 s on the mannequin from each start (unperturbed and each
+/// of `noise`), draped side by side: `(what, seam, gap in metres)` per start.
+fn widest_seams(
+    what: &str,
+    spec: &Value,
+    noise: &[Option<(u64, f64)>],
+) -> Vec<(String, String, f64)> {
+    let t = build(spec, &mannequin()).template;
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = noise
+            .iter()
+            .map(|n| {
+                let t = &t;
+                scope.spawn(move || {
+                    let (gaps, _) = drape_and_check_from(t, 0.5, *n);
+                    let (seam, gap) = gaps.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                    let start = n.map_or("unperturbed".into(), |(seed, amp)| {
+                        format!("seed {seed}, {amp:e} m")
+                    });
+                    (format!("{what} ({start})"), seam, gap)
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    })
+}
+
+/// A nylon bomber's neck band does not hold a shoulder open on starts that differ by far less
+/// than the solver's error: it closes every seam under 10 mm after 0.5 s (as
+/// `the_bomber_and_the_raglan_hoodie_close_every_seam_on_the_cpu` asks of the leather bomber
+/// unperturbed) from each of [`DEFAULT_PERTURBATIONS`]; it did from all of [`PERTURBATIONS`]
+/// (3.39 to 3.62 mm). With its band cut to end at the shoulder seams and started in its host's
+/// surface, the same bomber's widest seam was 12.4 mm on one of eight such starts.
+#[test]
+fn a_nylon_bomber_closes_every_seam_under_seeded_perturbations() {
+    let noise: Vec<_> = DEFAULT_PERTURBATIONS.iter().copied().map(Some).collect();
+    let spec = json!({"kind": "bomber", "fabric": "nylon"});
+    for (what, seam, gap) in widest_seams("nylon bomber", &spec, &noise) {
+        eprintln!("{what}: widest {seam} {:.2} mm", gap * 1000.);
+        assert!(gap < 0.01, "{what}: {seam} is {:.1} mm open", gap * 1000.);
+    }
+}
+
+/// Every garment with a neck band over set-in or raglan sleeves, draped from the unperturbed start
+/// and each of [`PERTURBATIONS`]: prints the widest seam of each, and asserts the nylon bomber
+/// closes every seam under 10 mm from all of them. The others are printed. On 12 December 2026
+/// one start in seventeen still held a seam over 10 mm open on the leather bomber
+/// (`shoulder-right` 14.2 mm, seed 7 at 1e-6 m) and on the stand-collar jacket
+/// (`shoulder-left` 93.5 mm, seed 4 at 1e-9 m), an open limitation (`docs/handoff.md`); with
+/// the bands cut to end at the shoulder seams and started in their host's surface, five and four
+/// did. The raglans draped as before, none over 10 mm.
+#[test]
+#[ignore = "slow: 85 CPU drapes of 0.5 s; prints a table"]
+fn neck_bands_under_all_seeded_perturbations() {
+    let noise: Vec<_> = std::iter::once(None)
+        .chain(PERTURBATIONS.iter().copied().map(Some))
+        .collect();
+    let mut bad = vec![];
+    for (what, spec, asserted) in [
+        ("leather bomber", bench("bomber-cropped-leather"), false),
+        (
+            "nylon bomber",
+            json!({"kind": "bomber", "fabric": "nylon"}),
+            true,
+        ),
+        (
+            "stand-collar jacket",
+            json!({"kind": "blazer", "collar": "stand"}),
+            false,
+        ),
+        (
+            "raglan stand-collar bomber",
+            json!({"kind": "bomber", "sleeve_style": "raglan", "collar": "stand", "hem_band": "waistband"}),
+            false,
+        ),
+        (
+            "raglan rib-necked jumpsuit",
+            json!({"kind": "jumpsuit", "straps": "short_sleeves", "sleeve_style": "raglan", "collar": "band_rib"}),
+            false,
+        ),
+    ] {
+        for (what, seam, gap) in widest_seams(what, &spec, &noise) {
+            println!("table {what}: widest {seam} {:.2} mm", gap * 1000.);
+            if asserted && gap >= 0.01 {
+                bad.push(format!("{what}: {seam} {:.1} mm", gap * 1000.));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "open seams: {bad:?}");
+}
+
 #[test]
 fn the_colour_blocked_leotard_passes_its_check_on_the_cpu() {
     let avatar = mannequin();

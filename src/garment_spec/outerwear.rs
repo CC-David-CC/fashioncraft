@@ -57,6 +57,29 @@ const STAND: (f64, f64) = (1.0, 0.036);
 const WAISTBAND: (f64, f64) = (1.0, 0.040);
 /// How far a band starts from its edge, metres.
 pub(super) const BAND_GAP: f64 = 0.01;
+/// How far out from its host's surface a neckline's band over set-in sleeves starts, metres: a
+/// layer out ([`LAYER_GAP`]), as a piece sewn on over it, concentric with its host's wrap (a
+/// raglan's band, sewn to its sleeves' tops and not across a shoulder seam, keeps its host's
+/// surface: started out, a raglan jumpsuit's held a raglan seam 25 mm open on one seeded start
+/// of seventeen, none in its host's surface). Started in its
+/// host's own surface over the host's top edge, a band's ends lay over the shoulder line, where
+/// the front's and the back's shoulder edges (36 to 40 cm apart as they start) meet as they
+/// swing over the shoulder, and a band corner could be caught between them (see
+/// [`NECK_BAND_JOIN`]).
+const NECK_BAND_OUT: f64 = LAYER_GAP;
+/// How far past each shoulder a neck band's back piece runs onto the fronts' neckline, metres:
+/// its joins to the front pieces (`collar-front-right-plus`, `collar-back-minus`) lie on the
+/// fronts, not at the neck point. Cut to end at the shoulder seams, the three band pieces' four
+/// corners met the front's and the back's at the neck point, where a shoulder seam closes from
+/// 36 to 40 cm apart within two or three steps; which corner ended on which side turned on
+/// differences far below the solver's error (a seeded 1e-9 m on the starting positions, or the
+/// last binary digit of a platform's sine), and a band corner caught between the shoulder
+/// edges held the seam open: the leather bomber's right shoulder 12.4 mm after 0.5 s
+/// unperturbed, and 4 of 8 seeded starts over 10 mm (up to 26.9 mm); a stand-collar jacket's
+/// 2 of 8 (up to 53.3 mm). A real band is seldom joined at the shoulder either: a bomber's rib
+/// is one piece round to the zip. Joined here and started [`NECK_BAND_OUT`] out, 1 start of
+/// 17 is still over 10 mm on each of those two (`neck_bands_under_all_seeded_perturbations`).
+const NECK_BAND_JOIN: f64 = 0.03;
 /// How far a long raglan sleeve's hem hangs below the sides of its tapered wrap, metres (on a
 /// 1.75 m body).
 const RAGLAN_HEM_HANG: f64 = 0.03;
@@ -530,13 +553,16 @@ struct BandSpec {
 }
 
 /// Sews a set of bands, one per host chain, each `ratio` times its host's length and `depth`
-/// deep: below its host (a hem) or above it (a neckline), centred along it. Adjacent ends
-/// (the same name in two bands) are sewn to each other; `centre` ends only when `close`.
+/// deep: below its host (a hem) or above it (a neckline), centred along it, each started `out`
+/// metres out from its host's surface. Adjacent ends (the same name in two bands) are sewn to
+/// each other; `centre` ends only when `close`.
+#[allow(clippy::too_many_arguments)]
 fn band_set(
     d: &mut Draft,
     bands: Vec<BandSpec>,
     (ratio, depth): (f64, f64),
     below: bool,
+    out: f64,
     close: bool,
     what: &str,
 ) {
@@ -609,13 +635,22 @@ fn band_set(
             )
         };
         d.pieces.push(piece);
-        // In its host's frame, so bent round the body as its host starts.
-        if let Some(wrap) = d
+        // In its host's frame, so bent round the body as its host starts, `out` further out
+        // and concentric with it (see `NECK_BAND_OUT`).
+        if let Some(mut wrap) = d
             .wraps
             .iter()
             .find(|(id, _)| *id == b.plane_of)
             .map(|w| w.1)
         {
+            if out > 0. {
+                let dz = wrap.radius_m.signum() * out;
+                wrap.radius_m += dz;
+                wrap.half_width_m = wrap.half_width_m.map(|a| a + out);
+                if let Some(p) = d.pieces.iter_mut().find(|p| p.id == b.id) {
+                    p.origin.z += dz;
+                }
+            }
             d.wraps.push((b.id.clone(), wrap));
         }
         let ease = (ratio - 1.).abs() > 1e-12 || bent(d, &b.host);
@@ -640,6 +675,82 @@ fn band_set(
             sew_pair(d, &format!("{}-{end}", x.id), &x.id, &y.id, &edge, &edge);
         }
     }
+}
+
+/// Splits the neckline segment of `piece` that meets its shoulder at the neck point, `j` metres
+/// along the neckline from the neck point (its arc length sampled; a curve is split with no
+/// change of shape), and
+/// names the part at the neck point `neck-join-{side}`: the stretch of the front's neckline a
+/// neck band's back piece is sewn to. Returns that part and whether it runs toward the neck
+/// point; nothing when the neckline is too short or not drafted from the shoulder.
+fn split_neck_join(
+    d: &mut Draft,
+    piece: &str,
+    side: &str,
+    j: f64,
+) -> Option<((String, String), bool)> {
+    let shoulder = format!("shoulder-{side}");
+    let join = format!("neck-join-{side}");
+    let p = d.pieces.iter_mut().find(|p| p.id == piece)?;
+    let o = &mut p.outline;
+    let n = o.len();
+    let is = o.iter().position(|s| s.name == shoulder)?;
+    let (prev, next) = ((is + n - 1) % n, (is + 1) % n);
+    // The neck point is where the shoulder meets the neckline: the end of the segment before
+    // the shoulder, or the start of the one after it.
+    let (i, at_end) = if o[prev].name.starts_with("neck") {
+        (prev, true)
+    } else if o[next].name.starts_with("neck") {
+        (next, false)
+    } else {
+        return None;
+    };
+    let (p0, p3) = (o[i].at, o[(i + 1) % n].at);
+    let (p1, p2) = o[i]
+        .bend
+        .map_or((p0.lerp(p3, 1. / 3.), p0.lerp(p3, 2. / 3.)), |[a, b]| {
+            (a, b)
+        });
+    let m = 400;
+    let pts: Vec<DVec2> = (0..=m)
+        .map(|k| style::cubic(p0, p1, p2, p3, k as f64 / m as f64))
+        .collect();
+    let total: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+    if total < 2. * j {
+        return None;
+    }
+    let target = if at_end { total - j } else { j };
+    let mut walked = 0.;
+    let mut u = 0.5;
+    for (k, w) in pts.windows(2).enumerate() {
+        let step = w[0].distance(w[1]);
+        if walked + step >= target {
+            u = (k as f64 + ((target - walked) / step).clamp(0., 1.)) / m as f64;
+            break;
+        }
+        walked += step;
+    }
+    let (p01, p12, p23) = (p0.lerp(p1, u), p1.lerp(p2, u), p2.lerp(p3, u));
+    let (p012, p123) = (p01.lerp(p12, u), p12.lerp(p23, u));
+    let t = p012.lerp(p123, u);
+    let curved = o[i].bend.is_some();
+    let name = o[i].name.clone();
+    let (first, second) = if at_end {
+        (name, join.clone())
+    } else {
+        (join.clone(), name)
+    };
+    o[i].name = first;
+    o[i].bend = curved.then_some([p01, p012]);
+    o.insert(
+        i + 1,
+        Seg {
+            at: t,
+            name: second,
+            bend: curved.then_some([p123, p23]),
+        },
+    );
+    Some(((piece.to_owned(), join), at_end))
 }
 
 /// Whether any segment of a chain is curved.
@@ -1009,8 +1120,29 @@ pub(super) fn finish_upper(
     }
     // The neckline, from the front's centre round to the other front's, as chains.
     let (fr, fl, bk) = ("bodice-front-right", "bodice-front-left", "bodice-back");
-    let neck_fr = named(d, fr, "neck");
-    let neck_fl = named(d, fl, "neck");
+    // A neck band over set-in sleeves: its back runs on past each shoulder onto the fronts (see
+    // `NECK_BAND_JOIN`).
+    let joins = if rag.is_none() && matches!(o.collar, Collar::BandRib | Collar::Stand) {
+        match (
+            split_neck_join(d, fr, "right", NECK_BAND_JOIN),
+            split_neck_join(d, fl, "left", NECK_BAND_JOIN),
+        ) {
+            (Some(a), Some(b)) => Some((a, b)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    // With both fronts split, their joins belong to the back band's chain, not the fronts'.
+    let is_join = |e: &(String, String)| joins.is_some() && e.1.starts_with("neck-join");
+    let neck_fr: Vec<_> = named(d, fr, "neck")
+        .into_iter()
+        .filter(|e| !is_join(e))
+        .collect();
+    let neck_fl: Vec<_> = named(d, fl, "neck")
+        .into_iter()
+        .filter(|e| !is_join(e))
+        .collect();
     let mut back_chain: Vec<(String, String)> = Vec::new();
     // Back neck: its left half then its right, both running toward +x.
     let mut back_neck = named(d, bk, "neck");
@@ -1043,6 +1175,18 @@ pub(super) fn finish_upper(
             } else {
                 back_chain = back_neck.clone();
             }
+            if let Some(((jr, jr_in), (jl, jl_in))) = &joins {
+                // From the left front's join toward its neck point, round the back, then from the
+                // right neck point down the right front's join.
+                if !*jl_in {
+                    d.reversed.insert(jl.clone());
+                }
+                if *jr_in {
+                    d.reversed.insert(jr.clone());
+                }
+                back_chain.insert(0, jl.clone());
+                back_chain.push(jr.clone());
+            }
             let (spec_band, what) = if o.collar == Collar::Stand {
                 (STAND, "stand collar")
             } else {
@@ -1072,6 +1216,9 @@ pub(super) fn finish_upper(
                 ],
                 (spec_band.0, spec_band.1 * s),
                 false,
+                // Joined off the shoulder over set-in sleeves only; a raglan's band meets its
+                // sleeves' tops, not a shoulder seam, and starts in its host's surface.
+                if rag.is_none() { NECK_BAND_OUT } else { 0. },
                 close,
                 what,
             );
@@ -1134,6 +1281,7 @@ pub(super) fn finish_upper(
             ],
             (ratio, depth),
             true,
+            0.,
             close,
             if prefix == "waistband" {
                 "waistband"

@@ -1390,169 +1390,344 @@ fn blazer_front_hem_stays_unrolled_with_low_welt_strain_on_library_avatars() {
     }
 }
 
-/// Regression guard: on `Man · medium` and `Woman · medium`, the trench coat starts clear, closes
-/// all seams under 4 mm, turns its collar down cleanly over the stand, keeps collar strain under
-/// 25 % and peak strain under 30 %, holds both lapels folded outward, avoids neck/clavicle
-/// pressure spikes, and settles cleanly with vertex-exact button tacks.
-#[test]
-fn trench_closes_seams_and_holds_collar_on_man_medium() {
+/// Seeded noise (splitmix64): uniform in [−1, 1), the same stream on every platform.
+struct Noise(u64);
+impl Noise {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        (z >> 11) as f64 / (1u64 << 52) as f64 - 1.
+    }
+}
+
+/// What the trench coat's regression guard measures after 2.2 s on the CPU on a library avatar,
+/// its starting positions moved by seeded noise of at most `amp` metres per coordinate when
+/// given `Some((seed, amp))`.
+struct TrenchDrape {
+    what: String,
+    drop_m: f64,
+    wing_drops: [f64; 2],
+    max_gap: (String, f64),
+    cu_strain: f64,
+    wr_strain: f64,
+    wl_strain: f64,
+    worst_panel: String,
+    peak_strain: f64,
+    p99_strain: f64,
+    share_over_30: f64,
+    rms_speed: f64,
+    notch: [f64; 2],
+    lapels: [(&'static str, f64, f64); 2],
+    inside: Vec<String>,
+    neck_p95: f64,
+    peak_p95: f64,
+}
+
+fn drape_trench(avatar_name: &str, noise: Option<(u64, f64)>) -> TrenchDrape {
     let settings = VbdSettings {
         dt: 1. / 120.,
         iterations: 24,
         friction: 0.3,
         ..Default::default()
     };
-    for avatar_name in ["Man · medium", "Woman · medium"] {
-        let avatar = library_avatar(avatar_name);
-        let built = build(&json!({"kind": "trench"}), &avatar);
-        let t = built.template;
-        sewn_cleanly(&t, &format!("trench on {avatar_name}"));
-        let garment = Arc::new(t.compile().unwrap());
-        check_vbd_initialization(garment.clone(), &avatar.0, &garment.initial_state)
-            .unwrap_or_else(|e| panic!("trench on {avatar_name}: {}", whose(&garment, &e)));
-        let collider = MeshCollider::new(Arc::new(avatar.0.clone()), 1.).unwrap();
-        let mut state = garment.initial_state.clone();
-        let mut solver = VbdSolver::new(garment.clone(), Some(&avatar.0), &state).unwrap();
-        while state.time < 2.2 {
-            solver.step(&mut state, &settings, None).unwrap();
+    let what = match noise {
+        None => format!("trench on {avatar_name}"),
+        Some((seed, amp)) => format!("trench on {avatar_name} (seed {seed}, {amp:e} m)"),
+    };
+    let avatar = library_avatar(avatar_name);
+    let built = build(&json!({"kind": "trench"}), &avatar);
+    let t = built.template;
+    sewn_cleanly(&t, &what);
+    let garment = Arc::new(t.compile().unwrap());
+    check_vbd_initialization(garment.clone(), &avatar.0, &garment.initial_state)
+        .unwrap_or_else(|e| panic!("{what}: {}", whose(&garment, &e)));
+    let collider = MeshCollider::new(Arc::new(avatar.0.clone()), 1.).unwrap();
+    let mut state = garment.initial_state.clone();
+    if let Some((seed, amp)) = noise {
+        let mut n = Noise(seed);
+        for x in &mut state.x {
+            *x += DVec3::new(n.next(), n.next(), n.next()) * amp;
         }
-        assert!(state.x.iter().chain(&state.v).all(|q| q.is_finite()));
+    }
+    let mut solver = VbdSolver::new(garment.clone(), Some(&avatar.0), &state).unwrap();
+    while state.time < 2.2 {
+        solver.step(&mut state, &settings, None).unwrap();
+    }
+    assert!(state.x.iter().chain(&state.v).all(|q| q.is_finite()));
 
-        let drop_m = collar_turn_down_drop(&garment, &state.x);
-        let wing_drops = collar_front_wing_drop(&garment, &state.x);
-        let max_gap = garment
-            .seams
-            .iter()
-            .filter(|s| !s.id.starts_with("tack:"))
-            .map(|s| (s.id.as_str(), s.max_gap(&state.x)))
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap();
-        let cu_strain = panel_max_membrane_strain(&garment, &state.x, "collar-upper");
-        let wr_strain = panel_max_edge_strain(&garment, &state.x, "welt-right");
-        let wl_strain = panel_max_edge_strain(&garment, &state.x, "welt-left");
-        let (worst_panel, peak_strain, p99_strain, share_over_30) =
-            garment_membrane_strain_summary(&garment, &state.x);
-        let max_speed = state.v.iter().map(|v| v.length()).fold(0f64, f64::max);
-        let rms_speed =
-            (state.v.iter().map(|v| v.length_squared()).sum::<f64>() / state.v.len() as f64).sqrt();
-        let notch = v_notch_mouth_m(&garment, &state.x);
+    let drop_m = collar_turn_down_drop(&garment, &state.x);
+    let wing_drops = collar_front_wing_drop(&garment, &state.x);
+    let max_gap = garment
+        .seams
+        .iter()
+        .filter(|s| !s.id.starts_with("tack:"))
+        .map(|s| (s.id.clone(), s.max_gap(&state.x)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    let cu_strain = panel_max_membrane_strain(&garment, &state.x, "collar-upper");
+    let wr_strain = panel_max_edge_strain(&garment, &state.x, "welt-right");
+    let wl_strain = panel_max_edge_strain(&garment, &state.x, "welt-left");
+    let (worst_panel, peak_strain, p99_strain, share_over_30) =
+        garment_membrane_strain_summary(&garment, &state.x);
+    let max_speed = state.v.iter().map(|v| v.length()).fold(0f64, f64::max);
+    let rms_speed =
+        (state.v.iter().map(|v| v.length_squared()).sum::<f64>() / state.v.len() as f64).sqrt();
+    let notch = v_notch_mouth_m(&garment, &state.x);
+    eprintln!(
+        "{what}: collar_drop={:.1}mm, wings=({:.1},{:.1})mm, notch=({:.1},{:.1})mm, max_gap={} {:.2}mm, strain p99={:.1}% peak={} {:.1}% (over30={:.2}%), collar-upper={:.1}%, speed rms={:.1} max={:.1} cm/s",
+        drop_m * 1000.,
+        wing_drops[0] * 1000.,
+        wing_drops[1] * 1000.,
+        notch[0] * 1000.,
+        notch[1] * 1000.,
+        max_gap.0,
+        max_gap.1 * 1000.,
+        p99_strain * 100.,
+        worst_panel,
+        peak_strain * 100.,
+        share_over_30,
+        cu_strain * 100.,
+        rms_speed * 100.,
+        max_speed * 100.
+    );
+    let lapels = lapel_fold_angles(&t, &garment, &collider, &state.x);
+    for (side, angle, outside) in lapels {
         eprintln!(
-            "trench on {avatar_name}: collar_drop={:.1}mm, wings=({:.1},{:.1})mm, notch=({:.1},{:.1})mm, max_gap={} {:.2}mm, strain p99={:.1}% peak={} {:.1}% (over30={:.2}%), collar-upper={:.1}%, speed rms={:.1} max={:.1} cm/s",
-            drop_m * 1000.,
-            wing_drops[0] * 1000.,
-            wing_drops[1] * 1000.,
-            notch[0] * 1000.,
-            notch[1] * 1000.,
-            max_gap.0,
-            max_gap.1 * 1000.,
-            p99_strain * 100.,
-            worst_panel,
-            peak_strain * 100.,
-            share_over_30,
-            cu_strain * 100.,
-            rms_speed * 100.,
-            max_speed * 100.
+            "{what}: lapel-{side} {angle:.1}°, {:.1}mm out",
+            outside * 1000.
         );
+    }
+    let inside: Vec<String> = garment
+        .panels
+        .iter()
+        .filter(|p| {
+            p.vertices
+                .clone()
+                .any(|v| collider.signed_distance(state.x[v]) < 0.)
+        })
+        .map(|p| p.id.clone())
+        .collect();
+    let trims = fashioncraft::body_comfort::trim_sites(&t, &garment, &state.x);
+    let comfort = fashioncraft::body_comfort::evaluate_static(
+        &garment,
+        &state.x,
+        &collider.surface,
+        &OgcSettings::default(),
+        &trims,
+        true,
+    )
+    .unwrap();
+    let neck_p95 = neck_clavicle_p95_pa(&comfort);
+    let peak_p95 = comfort.peak_p95_pa();
+    eprintln!(
+        "{what}: neck_clavicle p95={:.2} kPa, peak_p95={:.2} kPa",
+        neck_p95 / 1000.,
+        peak_p95 / 1000.
+    );
+    TrenchDrape {
+        what,
+        drop_m,
+        wing_drops,
+        max_gap,
+        cu_strain,
+        wr_strain,
+        wl_strain,
+        worst_panel,
+        peak_strain,
+        p99_strain,
+        share_over_30,
+        rms_speed,
+        notch,
+        lapels,
+        inside,
+        neck_p95,
+        peak_p95,
+    }
+}
 
+impl TrenchDrape {
+    /// The regression guard's checks, in its order.
+    fn assert_holds(&self) {
+        let what = &self.what;
         assert!(
-            drop_m > 0.015,
-            "trench on {avatar_name}: collar-upper failed to turn down (roll_y - free_y = {:.1} mm)",
-            drop_m * 1000.
+            self.drop_m > 0.015,
+            "{what}: collar-upper failed to turn down (roll_y - free_y = {:.1} mm)",
+            self.drop_m * 1000.
         );
         assert!(
-            wing_drops[0] > 0.0 && wing_drops[1] > 0.0,
-            "trench on {avatar_name}: front collar wings standing up ({:.1}, {:.1} mm)",
-            wing_drops[0] * 1000.,
-            wing_drops[1] * 1000.
+            self.wing_drops[0] > 0.0 && self.wing_drops[1] > 0.0,
+            "{what}: front collar wings standing up ({:.1}, {:.1} mm)",
+            self.wing_drops[0] * 1000.,
+            self.wing_drops[1] * 1000.
         );
         assert!(
-            max_gap.1 <= 0.004,
-            "trench on {avatar_name}: seam {} remained {:.2} mm open (> 4 mm)",
-            max_gap.0,
-            max_gap.1 * 1000.
+            self.max_gap.1 <= 0.004,
+            "{what}: seam {} remained {:.2} mm open (> 4 mm)",
+            self.max_gap.0,
+            self.max_gap.1 * 1000.
         );
         assert!(
-            cu_strain < 0.25,
-            "trench on {avatar_name}: collar-upper strain too high ({:.1}%)",
-            cu_strain * 100.,
+            self.cu_strain < 0.25,
+            "{what}: collar-upper strain too high ({:.1}%)",
+            self.cu_strain * 100.,
         );
         assert!(
-            notch[0] >= 0.010 && notch[1] >= 0.010,
-            "trench on {avatar_name}: V-notch mouth too narrow ({:.1} mm, {:.1} mm)",
-            notch[0] * 1000.,
-            notch[1] * 1000.
+            self.notch[0] >= 0.010 && self.notch[1] >= 0.010,
+            "{what}: V-notch mouth too narrow ({:.1} mm, {:.1} mm)",
+            self.notch[0] * 1000.,
+            self.notch[1] * 1000.
         );
         assert!(
-            wr_strain < 0.25 && wl_strain < 0.25,
-            "trench on {avatar_name}: welt strain too high (right={:.1}% left={:.1}%)",
-            wr_strain * 100.,
-            wl_strain * 100.
+            self.wr_strain < 0.25 && self.wl_strain < 0.25,
+            "{what}: welt strain too high (right={:.1}% left={:.1}%)",
+            self.wr_strain * 100.,
+            self.wl_strain * 100.
         );
         assert!(
-            peak_strain <= 0.30 && p99_strain <= 0.20 && share_over_30 < 1.0,
-            "trench on {avatar_name}: strain too high (p99={:.1}%, {worst_panel} peak={:.1}%, over30={share_over_30:.2}%)",
-            p99_strain * 100.,
-            peak_strain * 100.
+            self.peak_strain <= 0.30 && self.p99_strain <= 0.20 && self.share_over_30 < 1.0,
+            "{what}: strain too high (p99={:.1}%, {} peak={:.1}%, over30={:.2}%)",
+            self.p99_strain * 100.,
+            self.worst_panel,
+            self.peak_strain * 100.,
+            self.share_over_30
         );
         // Transient 2.2 s skirt-swing bound; gpu_vbd_25s enforces < 16 cm/s once settled.
         assert!(
-            rms_speed < 0.30,
-            "trench on {avatar_name}: cloth failed to settle (rms speed {:.1} cm/s)",
-            rms_speed * 100.
+            self.rms_speed < 0.30,
+            "{what}: cloth failed to settle (rms speed {:.1} cm/s)",
+            self.rms_speed * 100.
         );
-
-        for (side, angle, outside) in lapel_fold_angles(&t, &garment, &collider, &state.x) {
-            eprintln!(
-                "trench on {avatar_name}: lapel-{side} {angle:.1}°, {:.1}mm out",
-                outside * 1000.
-            );
+        for (side, angle, outside) in self.lapels {
             assert!(
                 angle < 90. && outside > 0.,
-                "trench on {avatar_name}: lapel-{side} opened to {angle:.0}° ({outside:.3} m out)"
+                "{what}: lapel-{side} opened to {angle:.0}° ({outside:.3} m out)"
             );
         }
+        assert!(
+            self.inside.is_empty(),
+            "{what}: inside the body: {:?}",
+            self.inside
+        );
+        assert!(
+            self.neck_p95 < 12_000.,
+            "{what}: neck/clavicle p95 {:.1} kPa >= 12 kPa",
+            self.neck_p95 / 1000.
+        );
+        assert!(
+            self.peak_p95 < 50_000.,
+            "{what}: comfort peak_p95 {:.1} kPa indicates neck/lapel pinch",
+            self.peak_p95 / 1000.
+        );
+    }
 
-        let inside: Vec<&str> = garment
-            .panels
-            .iter()
-            .filter(|p| {
-                p.vertices
-                    .clone()
-                    .any(|v| collider.signed_distance(state.x[v]) < 0.)
-            })
-            .map(|p| p.id.as_str())
-            .collect();
-        assert!(
-            inside.is_empty(),
-            "trench on {avatar_name}: inside the body: {inside:?}"
+    /// The checks [`Self::assert_holds`] makes that fail, by name, and nothing when it holds.
+    fn failures(&self) -> Vec<&'static str> {
+        let mut out = vec![];
+        let mut check = |ok: bool, name: &'static str| {
+            if !ok {
+                out.push(name);
+            }
+        };
+        check(self.drop_m > 0.015, "collar_drop");
+        check(self.wing_drops.iter().all(|w| *w > 0.), "wings");
+        check(self.max_gap.1 <= 0.004, "max_gap");
+        check(self.cu_strain < 0.25, "collar_strain");
+        check(self.notch.iter().all(|n| *n >= 0.010), "notch");
+        check(
+            self.wr_strain < 0.25 && self.wl_strain < 0.25,
+            "welt_strain",
         );
+        check(
+            self.peak_strain <= 0.30 && self.p99_strain <= 0.20 && self.share_over_30 < 1.0,
+            "strain",
+        );
+        check(self.rms_speed < 0.30, "rms_speed");
+        check(
+            self.lapels.iter().all(|(_, a, o)| *a < 90. && *o > 0.),
+            "lapels",
+        );
+        check(self.inside.is_empty(), "inside");
+        check(self.neck_p95 < 12_000., "neck_p95");
+        check(self.peak_p95 < 50_000., "peak_p95");
+        out
+    }
+}
 
-        let trims = fashioncraft::body_comfort::trim_sites(&t, &garment, &state.x);
-        let comfort = fashioncraft::body_comfort::evaluate_static(
-            &garment,
-            &state.x,
-            &collider.surface,
-            &OgcSettings::default(),
-            &trims,
-            true,
-        )
-        .unwrap();
-        let neck_p95 = neck_clavicle_p95_pa(&comfort);
-        eprintln!(
-            "trench on {avatar_name}: neck_clavicle p95={:.2} kPa, peak_p95={:.2} kPa",
-            neck_p95 / 1000.,
-            comfort.peak_p95_pa() / 1000.
-        );
-        assert!(
-            neck_p95 < 12_000.,
-            "trench on {avatar_name}: neck/clavicle p95 {:.1} kPa >= 12 kPa",
-            neck_p95 / 1000.
-        );
-        assert!(
-            comfort.peak_p95_pa() < 50_000.,
-            "trench on {avatar_name}: comfort peak_p95 {:.1} kPa indicates neck/lapel pinch",
-            comfort.peak_p95_pa() / 1000.
-        );
+/// Regression guard: on `Man · medium` and `Woman · medium`, the trench coat starts clear, closes
+/// all seams under 4 mm, turns its collar down cleanly over the stand, keeps collar strain under
+/// 25 % and peak strain under 30 %, holds both lapels folded outward, avoids neck/clavicle
+/// pressure spikes, and settles cleanly with vertex-exact button tacks.
+#[test]
+fn trench_closes_seams_and_holds_collar_on_man_medium() {
+    for avatar_name in ["Man · medium", "Woman · medium"] {
+        drape_trench(avatar_name, None).assert_holds();
+    }
+}
+
+/// Seeded perturbations of a drape's starting positions, uniform per coordinate, fixed before
+/// any of them was draped (12 December 2026): seeds 1 to 8 at 1e-9 m and at 1e-6 m, far below
+/// the solver's own error and the size of the last-binary-digit differences between platforms'
+/// sines.
+const PERTURBATIONS: [(u64, f64); 16] = [
+    (1, 1e-9),
+    (2, 1e-9),
+    (3, 1e-9),
+    (4, 1e-9),
+    (5, 1e-9),
+    (6, 1e-9),
+    (7, 1e-9),
+    (8, 1e-9),
+    (1, 1e-6),
+    (2, 1e-6),
+    (3, 1e-6),
+    (4, 1e-6),
+    (5, 1e-6),
+    (6, 1e-6),
+    (7, 1e-6),
+    (8, 1e-6),
+];
+
+/// The trench coat's regression guard on `Man · medium` and `Woman · medium` from the unperturbed
+/// start and each of [`PERTURBATIONS`]: prints every check's outcome as a table and asserts
+/// nothing. It records a known fragility (`docs/handoff.md`, 12 December 2026): over these 34
+/// starts every check held on 24, and the V-notch mouth, the collar's turn-down, its wings or a
+/// lapel failed on 6 (Man's right mouth 3.3–58.1 mm). Interfacing the lapels and upper collar
+/// (`strengthened_panels`, 10x every stiffness) settled those on all 34 but held more sleeve and
+/// belt joints open (22 of 34 passing every check) and broke the blazer's guard; it was not kept.
+#[test]
+#[ignore = "slow: 34 CPU drapes of 2.2 s; prints a table, asserts nothing"]
+fn trench_guard_under_seeded_perturbations() {
+    let noise: Vec<_> = std::iter::once(None)
+        .chain(PERTURBATIONS.iter().copied().map(Some))
+        .collect();
+    for avatar_name in ["Man · medium", "Woman · medium"] {
+        let drapes: Vec<TrenchDrape> = std::thread::scope(|scope| {
+            let runs: Vec<_> = noise
+                .iter()
+                .map(|n| scope.spawn(move || drape_trench(avatar_name, *n)))
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        for d in &drapes {
+            println!(
+                "table {}: notch=({:.1},{:.1})mm collar_drop={:.1}mm lapels=({:.1}°, {:.1}mm; {:.1}°, {:.1}mm) widest {} {:.2}mm peak_p95={:.1}kPa failed={:?}",
+                d.what,
+                d.notch[0] * 1000.,
+                d.notch[1] * 1000.,
+                d.drop_m * 1000.,
+                d.lapels[0].1,
+                d.lapels[0].2 * 1000.,
+                d.lapels[1].1,
+                d.lapels[1].2 * 1000.,
+                d.max_gap.0,
+                d.max_gap.1 * 1000.,
+                d.peak_p95 / 1000.,
+                d.failures(),
+            );
+        }
     }
 }
 

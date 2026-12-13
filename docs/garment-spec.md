@@ -830,6 +830,30 @@ cuffs, storm flaps, epaulettes, vents, two-piece sleeves and women's right-over-
 folds' angle and strength and button-bar tack counts are tuned on the CPU and GPU solvers, not
 calibrated against real cloth.
 
+## Seeded starts: neck bands, and the trench's fragility (12 December 2026)
+
+A drape's outcome must not hang on differences far below the solver's error. The platforms'
+maths libraries round `sin`, `cos` and `asin` differently in the last binary digit, which is
+enough to move every piece's 3D start (`PanelWrap::bend`) and a tailored collar's outline, so
+the same spec draped on Linux and on an Apple M1 gave a trench V-notch of 9.5 and 41.6 mm. The
+tests now also drape from seeded starts fixed beforehand (seeds 1–8, uniform noise of at most
+1e-9 m and 1e-6 m per coordinate).
+
+- **Neck bands over set-in sleeves** (`collar: band_rib` or `stand`): the back piece runs 3 cm past
+  each shoulder onto the fronts' neckline (`neck-join-right` / `-left`), so the band's joins
+  (`collar-front-right-plus`, `collar-back-minus`) lie on the fronts and no band corner sits at
+  the neck point, and every piece of the band starts 12 mm (`LAYER_GAP`) out from its host's
+  surface. Cut to end at the shoulder seams and started in their host's surface, a band corner
+  could be caught between the front's and the back's shoulder edges as they closed from 36–40 cm
+  apart. Over the seventeen starts (`neck_bands_under_all_seeded_perturbations`, `#[ignore]`),
+  the leather bomber, the nylon bomber and a stand-collar jacket go from 5, 2 and 4 starts with a
+  seam over 10 mm after 0.5 s to 1, 0 and 1. Raglan necklines are built and drape as before.
+- **Tailored coats are unchanged and the trench is still fragile:** unperturbed on Linux x86,
+  Man's right V-notch mouth is 9.5 mm (10 asked); over 34 starts every check of its guard holds
+  on 24 (`trench_guard_under_seeded_perturbations`, `#[ignore]`, prints the table). Interfacing
+  the lapels and upper collar with the existing 10x stiffening settled them on all 34 starts but
+  held more seams open and broke the blazer's guard, so it was not kept (`docs/handoff.md`).
+
 ## Underwear and swimwear
 
 `kind: underwear` (or one of its words, see the style table above) builds boxer briefs, briefs,
