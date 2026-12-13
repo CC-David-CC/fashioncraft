@@ -1,5 +1,27 @@
 # Repository handoff
 
+## v0.2.8 release candidate composition (`t3/v028-rc3`) — 13 December 2026
+
+`t3/v028-rc3` is `t3/v028-rc` (`0688339`) with three changes:
+
+- **DXF grading rounds 6 and 7 are not part of v0.2.8.** The round 6 merge `8747dc0` is reverted (`d8c2a99`), so every DXF-AAMA / ASTM and grading file is identical to round 5 (`17a121d`). Rounds 6 (`19d95ac`) and 7 (`0776cd7`) failed separate review with geometric regressions against round 5.
+- **Superimpose `#42` is not part of v0.2.8.** `916133e`, `6338ef7` and `d8c45f2` are reverted in one commit (`da07fd6`). See the D2 section below.
+- **Delete rounds 4 and 5** (`a4f9b50`, `c73f851`) are merged (`8035d7d`). Dragging a Bézier handle, an internal-line anchor or handle, or an already selected internal line keeps the boundary and seam selection. Dragging an unselected internal line selects it as a click would.
+- **Known limitations of round 5 grading with a `.rul` table** (`prepare_with_rules`). Each was confirmed by the round 6 tests, which fail on `17a121d`:
+  - Re-importing a graded DXF exported by FashionCraft, whose smooth curves tag most samples with `# n`, splits those curves into short straight segments. It can also leave out a seam allowance, as on `production_tshirt` `edge_8` and `edge_1`.
+  - A notch on or within about 1 mm of a moving interior grade point can shift.
+  - A concave corner graded only on the cut line (layer 1) can snap to an adjacent curve sample. A probe measured 0.725 mm, with its allowances lost.
+  - A layer-1 rule off the outer cut ring is projected onto the sew outline without a note.
+- **Limitations of the Delete rounds** (separate review of `c73f851`):
+  - Dragging the edge of a hole (`Part::Path` on a hole) leaves an earlier boundary and seam selected, even from another piece. Delete then removes that seam. Ctrl+Z restores it.
+  - Dragging an already selected internal line keeps an open 2D context menu or seam card. While the menu is open, it blocks Delete and the other shortcuts until Esc or a click elsewhere.
+- **Resuming reverted work in v0.2.9:** the reverted commits stay ancestors of this branch. Merging `t3/v028-dxf-r7` or `t3/v028-d2-r4` as they are would apply only their last delta. Revert `d8c2a99` or `da07fd6` first, or rebuild those branches on the new base.
+- **Verification (13 December 2026, macOS arm64, CPU, at `7d79a7c`):**
+  - `cargo fmt --all -- --check`, `cargo build --locked -j 2` and the `--strict-complete` i18n check all pass.
+  - The full CPU suite passes: `cargo test --locked --no-fail-fast -j 2 -- --test-threads=2`, `216` test suites, `2258` passed, `0` failed, `33` ignored.
+  - `cargo clippy --locked --all-targets -j 2 -- -D warnings` passes, with and without `--no-default-features`.
+  - No GPU was used. Linux was not rerun on this exact tree.
+
 ## v0.2.8 D1: community interface fixes (#55, #56, #43, #48) (`t3/v028-d1-interfaz`) — 12 December 2026
 
 Implemented on `t3/v028-d1-interfaz` from `main` (`e8b0769`) without changing serialized formats (`Project` v1, `GarmentTemplate` v2, `FittingProject` v1), adding tools, or altering cloth physics:
@@ -27,7 +49,7 @@ Fixes one community geometry issue on `t3/v028-d2-geometria` (from `e8b0769`) wi
   - On closed internal shapes (kept as a single `InternalLine` with `closed: true`, never split), `resolve_partial_range` resolves the closing corner (`0.0` / `1.0`) to the shorter arc so selecting any consecutive pair of corners (including the closing side in either click order) yields that exact side (`≤ 1e-9 m`).
   - Matched `board_hit` and `edges_3d` hit radii to `SNAP_POINT_PX` during Free sewing and kept clicks within `SNAP_POINT_PX` of an in-progress boundary's corners on that boundary rather than jumping to an adjacent contour edge.
   - **Limits:** corner snapping uses the authored anchors of the picked boundary (outer/hole endpoints and internal-line `points`); intermediate Delaunay vertices are not snap targets.
-- **Verification (12 December 2026):** Passed `cargo fmt --all -- --check`, `python3 scripts/zh_cn/fc_i18n_tools.py check . scripts/zh_cn/zh --strict-complete` (`3675 / 3675` entries, `0` fallbacks), `cargo clippy --locked --no-default-features --all-targets -j 8 -- -D warnings`, `cargo clippy --locked --all-targets -j 8 -- -D warnings`, and the full CPU test suite `cargo test --locked --no-fail-fast -j 8 -- --test-threads=4` (`217` test suites, `2202` passed, `2` pre-existing Linux baseline failures on `e8b0769` [`garment_spec_tailoring::trench_closes_seams_and_holds_collar_on_man_medium`, `garment_spec_v3::the_bomber_and_the_raglan_hoodie_close_every_seam_on_the_cpu`], `31` ignored; no GPU used).
+- **Verification (12 December 2026, branch tip `fbca420`, which still included Superimpose round 1 and `tests/superimpose.rs`; the v0.2.8 candidate is verified in the section at the top):** Passed `cargo fmt --all -- --check`, `python3 scripts/zh_cn/fc_i18n_tools.py check . scripts/zh_cn/zh --strict-complete` (`3675 / 3675` entries, `0` fallbacks), `cargo clippy --locked --no-default-features --all-targets -j 8 -- -D warnings`, `cargo clippy --locked --all-targets -j 8 -- -D warnings`, and the full CPU test suite `cargo test --locked --no-fail-fast -j 8 -- --test-threads=4` (`217` test suites, `2202` passed, `2` pre-existing Linux baseline failures on `e8b0769` [`garment_spec_tailoring::trench_closes_seams_and_holds_collar_on_man_medium`, `garment_spec_v3::the_bomber_and_the_raglan_hoodie_close_every_seam_on_the_cpu`], `31` ignored; no GPU used).
 
 ## v0.2.8 DXF-AAMA / ASTM curved-outline grading, Round 5 (`t3/v028-conf-dxf-real-r4`) — 13 December 2026
 

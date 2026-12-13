@@ -170,6 +170,19 @@ written to layer 15. Writing each rule number on its point's layer was verified 
 interoperability test by opening a FashionCraft export in a commercial pattern CAD; no vendor
 files or code were copied. What is written and why: [grading](grading.md).
 
+**Known limitations when importing with a rule table** (`prepare_with_rules`, v0.2.8):
+- Re-importing a graded DXF that FashionCraft exported can split its smooth curves into short
+  straight segments and leave out a seam allowance. These are the curves where most samples
+  carry `# n`.
+- A notch on or within about 1 mm of a moving interior grade point can shift.
+- A concave corner graded only on the cut line (layer 1) can snap to a neighbouring curve
+  sample, off by up to about 1 mm and without its allowance.
+- A layer-1 rule that lies off the outer cut ring is projected onto the sew outline without a
+  note.
+
+Check imported pieces before cutting. A real CAD hoodie export with its rule table came in
+within 0.35 mm of the CAD's own graded sizes.
+
 **Stored in the new panels:** quantity, category, fold boundary, and the texts that are no key
 as cutting notes (at most 16, of 200 characters each).
 
