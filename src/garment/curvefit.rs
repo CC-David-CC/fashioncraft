@@ -79,19 +79,11 @@ pub fn fit_cubic_with_worst(
             (chord / 3., chord / 3.)
         }
     };
-    // Guard against ill-conditioned near-parallel end tangents on short smooth spans where
-    // the unconstrained 2x2 least-squares solve can produce huge opposing handles.
-    let max_handle = chord * 2.0;
-    if !alpha1.is_finite() || !alpha2.is_finite() || alpha1 > max_handle || alpha2 > max_handle {
+    if !(alpha1 > 0. && alpha1.is_finite()) {
         alpha1 = if t1 == DVec2::ZERO { 0. } else { chord / 3. };
+    }
+    if !(alpha2 > 0. && alpha2.is_finite()) {
         alpha2 = if t2 == DVec2::ZERO { 0. } else { chord / 3. };
-    } else {
-        if alpha1 <= 0. {
-            alpha1 = if t1 == DVec2::ZERO { 0. } else { chord / 3. };
-        }
-        if alpha2 <= 0. {
-            alpha2 = if t2 == DVec2::ZERO { 0. } else { chord / 3. };
-        }
     }
     let build = |a1: f64, a2: f64| [p0, p0 + t1 * a1, p3 + t2 * a2, p3];
     let mut curve = build(alpha1, alpha2);
@@ -135,10 +127,10 @@ pub fn fit_cubic_with_worst(
         }
         let (d1, d2) = ((g1 * j22 - g2 * j12) / det, (j11 * g2 - j12 * g1) / det);
         if t1 != DVec2::ZERO {
-            alpha1 = (alpha1 + d1).clamp(0., max_handle);
+            alpha1 = (alpha1 + d1).max(0.);
         }
         if t2 != DVec2::ZERO {
-            alpha2 = (alpha2 + d2).clamp(0., max_handle);
+            alpha2 = (alpha2 + d2).max(0.);
         }
         curve = build(alpha1, alpha2);
         if d1.abs() + d2.abs() < chord * 1e-12 {

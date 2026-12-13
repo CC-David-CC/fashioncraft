@@ -644,17 +644,15 @@ pub fn attach(
             .map(|i| poly.edge_points(i))
             .collect::<Result<_, _>>()?;
         let mut raw_ring: Vec<DVec2> = sew.points.iter().map(|p| to_material(*p)).collect();
-        let mut raw_turns: Vec<bool> = sew.turns.clone();
         if crate::garment::domain::area(&raw_ring) <= 0. {
             raw_ring.reverse();
-            raw_turns.reverse();
         }
         let raw_len = raw_ring.len();
         let cut_outer: Vec<DVec2> = piece.cut.points.iter().map(|p| to_material(*p)).collect();
         let mut poly_raw_idx = map_polygon_to_raw_ring(&poly.points, &raw_ring);
         let mut raw_tagged: BTreeMap<usize, BTreeMap<String, DVec2>> = BTreeMap::new();
         let mut corners: BTreeMap<usize, BTreeMap<String, DVec2>> = BTreeMap::new();
-        let mut on_cut: Vec<(DVec2, bool, BTreeMap<String, DVec2>)> = vec![];
+        let mut on_cut: Vec<(DVec2, BTreeMap<String, DVec2>)> = vec![];
         type CurvePoint = (f64, DVec2, BTreeMap<String, DVec2>);
         let mut on_curves: BTreeMap<usize, Vec<CurvePoint>> = BTreeMap::new();
         let mut sew_layer_points: Vec<(DVec2, BTreeMap<String, DVec2>)> = vec![];
@@ -730,17 +728,9 @@ pub fn attach(
                 continue;
             }
             // When the piece has a separate sew line (14), only layer-1 points that lie OFF
-            // the sew line (`!on_sew_line`) AND ON the outer cut ring (`<= MATCH_M`) go to
-            // `on_cut` for bounded cut-only projection; layer-1 points off both rings (e.g.,
-            // an inner cutout drawn on layer 1) are ignored as unused.
+            // the sew line (`!on_sew_line`) go to `on_cut` for bounded cut-only projection.
             if piece.sew.is_some() && gp.layer == dxf_aama::layer::BOUNDARY && !on_sew_line {
-                if ring_distance(&piece.cut.points, gp.at) <= MATCH_M {
-                    let is_cut_corner =
-                        dxf_aama::template::is_ring_corner(&piece.cut, gp.at, MATCH_M);
-                    on_cut.push((at, is_cut_corner, growth));
-                } else {
-                    unused += 1;
-                }
+                on_cut.push((at, growth));
                 continue;
             }
             let is_non_layer1 = gp.layer != dxf_aama::layer::BOUNDARY;
@@ -802,9 +792,7 @@ pub fn attach(
                     && !on_sew_line
                     && ring_distance(&piece.cut.points, gp.at) <= MATCH_M =>
                 {
-                    let is_cut_corner =
-                        dxf_aama::template::is_ring_corner(&piece.cut, gp.at, MATCH_M);
-                    on_cut.push((at, is_cut_corner, growth));
+                    on_cut.push((at, growth));
                 }
                 None => unused += 1,
             }
@@ -818,60 +806,41 @@ pub fn attach(
         }
         // Corners/curve points graded only on an offset cut line project onto the nearest sew
         // vertex only within `cut_projection_limit` (mitered local seam allowance + 2 mm).
-        // Cut-line corners are processed first and prefer original sew turn corners so a
-        // concave cut corner maps to its sew corner rather than a closer curve sample.
         if !has_non_layer1_outline_grade && !on_cut.is_empty() {
-            on_cut.sort_by_key(|(_, is_corner, _)| !*is_corner);
-            let poly_is_turn: Vec<bool> = (0..n)
-                .map(|i| poly_raw_idx.as_ref().is_none_or(|idx| raw_turns[idx[i]]))
-                .collect();
             let mut projected_any = false;
-            for (at, is_cut_corner, growth) in &on_cut {
+            for (at, growth) in &on_cut {
                 let mut matched = false;
-                let find_poly_corner = |only_turns: bool| -> Option<usize> {
-                    (0..n)
-                        .filter(|&i| !only_turns || poly_is_turn[i])
-                        .map(|i| {
-                            let limit = poly_raw_idx
-                                .as_ref()
-                                .map(|idx| {
-                                    dxf_aama::template::cut_projection_limit(
-                                        &raw_ring, idx[i], &cut_outer,
-                                    )
-                                })
-                                .unwrap_or_else(|| {
-                                    let prev = (i + n - 1) % n;
-                                    poly.allowance_of(&poly.edges[prev])
-                                        .max(poly.allowance_of(&poly.edges[i]))
-                                        * 8.0
-                                        + dxf_aama::template::CUT_PROJECTION_TOL_M
-                                });
-                            (i, poly.points[i].distance(*at), limit)
-                        })
-                        .filter(|&(_, d, limit)| d <= limit)
-                        .min_by(|a, b| a.1.total_cmp(&b.1))
-                        .map(|(i, _, _)| i)
-                };
-                let corner_i = if *is_cut_corner {
-                    find_poly_corner(true).or_else(|| find_poly_corner(false))
-                } else {
-                    find_poly_corner(false)
-                };
-                if let Some(i) = corner_i {
+                let (i, corner_dist) = (0..n)
+                    .map(|i| (i, poly.points[i].distance(*at)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .expect("an outline has points");
+                let corner_limit = poly_raw_idx
+                    .as_ref()
+                    .map(|idx| {
+                        dxf_aama::template::cut_projection_limit(&raw_ring, idx[i], &cut_outer)
+                    })
+                    .unwrap_or_else(|| {
+                        let prev = (i + n - 1) % n;
+                        poly.allowance_of(&poly.edges[prev])
+                            .max(poly.allowance_of(&poly.edges[i]))
+                            * 8.0
+                            + dxf_aama::template::CUT_PROJECTION_TOL_M
+                    });
+                if corner_dist <= corner_limit {
                     corners.entry(i).or_insert_with(|| growth.clone());
                     matched = true;
                 }
-                if raw_len > 0
-                    && let Some(r) = dxf_aama::template::project_cut_point_to_sew(
-                        &raw_ring,
-                        &raw_turns,
-                        &cut_outer,
-                        *at,
-                        *is_cut_corner,
-                    )
-                {
-                    raw_tagged.entry(r).or_insert_with(|| growth.clone());
-                    matched = true;
+                if raw_len > 0 {
+                    let (r, raw_dist) = (0..raw_len)
+                        .map(|r| (r, raw_ring[r].distance(*at)))
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .expect("an outline has points");
+                    let raw_limit =
+                        dxf_aama::template::cut_projection_limit(&raw_ring, r, &cut_outer);
+                    if raw_dist <= raw_limit {
+                        raw_tagged.entry(r).or_insert_with(|| growth.clone());
+                        matched = true;
+                    }
                 }
                 if matched {
                     projected_any = true;
