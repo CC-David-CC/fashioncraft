@@ -739,24 +739,29 @@ pub fn convert_with_rules(piece: &Piece, rules: Option<&RuleTable>) -> Result<Co
     if outline.len() < 3 {
         return Err("The outline has fewer than three points".into());
     }
-    // Split at outline grade-rule points (layer 14 when a separate sew line exists, else
-    // layer 1) ONLY when a rule table is provided and the point's rule moves in at least one
-    // size. Without a `.rul` table, or when a rule has zero growth in all sizes, keep the
-    // piecewise cubic fit between turn points and record how many were ignored.
+    // Split at outline grade-rule points ONLY when a rule table is provided and the point's
+    // rule moves in at least one size. Accept every non-notch, non-internal, non-cutout
+    // outline grade layer (matching `grading::dxf::attach`: sew layer 14, legacy layer 5,
+    // point layers 2/3/13, and layer 1 when no separate sew line exists); when a piece has a
+    // separate sew line and only the cut line carries grade rules, project those cut-line
+    // rules onto the nearest sew vertex so moving curve rules still split the sew line.
+    // Without a `.rul` table, or when a rule has zero growth in all sizes, keep the piecewise
+    // cubic fit between turn points and record how many were ignored.
     const GRADE_SPLIT_TOL_M: f64 = 0.05e-3;
     let orig_turns = turns.clone();
     let mut moving_grade_vertices = BTreeSet::new();
     let mut stationary_grade_vertices = BTreeSet::new();
+    let mut any_direct_outline_grade = false;
+    let mut cut_only_candidates: Vec<(DVec2, i64)> = vec![];
     for gp in &piece.grade_points {
-        let on_outline_layer = if piece.sew.is_some() {
-            gp.layer == super::layer::SEW
-        } else {
-            matches!(gp.layer, super::layer::BOUNDARY | super::layer::SEW)
-        };
-        if !on_outline_layer {
+        if gp.is_notch() || matches!(gp.layer, super::layer::INTERNAL | super::layer::CUTOUTS) {
             continue;
         }
         let at = frame.map(gp.at);
+        if piece.sew.is_some() && gp.layer == super::layer::BOUNDARY {
+            cut_only_candidates.push((at, gp.rule));
+            continue;
+        }
         if let Some((i, d)) = outline
             .iter()
             .enumerate()
@@ -764,6 +769,7 @@ pub fn convert_with_rules(piece: &Piece, rules: Option<&RuleTable>) -> Result<Co
             .min_by(|a, b| a.1.total_cmp(&b.1))
             && d <= GRADE_SPLIT_TOL_M
         {
+            any_direct_outline_grade = true;
             if orig_turns[i] {
                 continue;
             }
@@ -772,6 +778,30 @@ pub fn convert_with_rules(piece: &Piece, rules: Option<&RuleTable>) -> Result<Co
                 moving_grade_vertices.insert(i);
             } else {
                 stationary_grade_vertices.insert(i);
+            }
+        } else if piece.sew.is_some()
+            && super::read::ring_distance(gp.at, &piece.cut.points) <= GRADE_SPLIT_TOL_M
+        {
+            cut_only_candidates.push((at, gp.rule));
+        }
+    }
+    if !any_direct_outline_grade && !cut_only_candidates.is_empty() {
+        for (at, rule) in cut_only_candidates {
+            if let Some((i, _)) = outline
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (i, p.distance(at)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            {
+                if orig_turns[i] {
+                    continue;
+                }
+                if rules.is_some_and(|table| table.rule_moves(rule)) {
+                    turns[i] = true;
+                    moving_grade_vertices.insert(i);
+                } else {
+                    stationary_grade_vertices.insert(i);
+                }
             }
         }
     }

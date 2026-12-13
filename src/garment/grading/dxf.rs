@@ -21,7 +21,7 @@ use super::{
 use crate::garment::{
     GarmentTemplate, curves,
     dxf_aama::{self, Dialect, GradePoint, PatternFile, Piece, Units, template::PieceOptions},
-    markings::polyline_length,
+    markings::{self, polyline_length},
     polygon::PolygonPattern,
 };
 use glam::DVec2;
@@ -583,12 +583,16 @@ pub fn attach(
     let mut missing = std::collections::BTreeSet::new();
     for (&index, panel_id) in selected.iter().zip(panels) {
         let piece = file.pieces.get(index).ok_or("Stale piece selection")?;
-        let poly = template
+        let mut poly = template
             .panels
             .iter()
             .find(|p| &p.id == panel_id)
             .and_then(|p| p.polygon.clone())
             .ok_or("An imported panel has no outline")?;
+        let panel_has_seams = template
+            .seams
+            .iter()
+            .any(|s| s.references().any(|r| r.panel == *panel_id));
         grading.assign(std::slice::from_ref(panel_id), &group_id)?;
         if piece.grade_points.is_empty() {
             continue;
@@ -623,6 +627,12 @@ pub fn attach(
         let edge_samples: Vec<Vec<DVec2>> = (0..n)
             .map(|i| poly.edge_points(i))
             .collect::<Result<_, _>>()?;
+        let mut raw_ring: Vec<DVec2> = sew.points.iter().map(|p| to_material(*p)).collect();
+        if crate::garment::domain::area(&raw_ring) <= 0. {
+            raw_ring.reverse();
+        }
+        let raw_len = raw_ring.len();
+        let mut raw_tagged: BTreeMap<usize, BTreeMap<String, DVec2>> = BTreeMap::new();
         let mut corners: BTreeMap<usize, BTreeMap<String, DVec2>> = BTreeMap::new();
         let mut on_cut: Vec<(DVec2, BTreeMap<String, DVec2>)> = vec![];
         type CurvePoint = (f64, DVec2, BTreeMap<String, DVec2>);
@@ -647,12 +657,6 @@ pub fn attach(
                 unused += 1;
                 continue;
             }
-            // When the piece has a separate sew line (14), layer-1 rules belong to the cut
-            // line and stay in `on_cut` so they never collide with sew-line rules.
-            if piece.sew.is_some() && gp.layer == dxf_aama::layer::BOUNDARY {
-                on_cut.push((at, growth));
-                continue;
-            }
             // Non-turn curve samples whose rule has zero growth in every size are not active
             // grade points (some CADs tag every curve sample with a zero rule): skip them so
             // they neither pin piecewise-cubic fit splits to zero nor warp curve rules.
@@ -672,6 +676,21 @@ pub fn attach(
             if !moves && !on_turn && !on_cut_turn {
                 continue;
             }
+            // When the piece has a separate sew line (14), layer-1 rules belong to the cut
+            // line and stay in `on_cut` so they never collide with sew-line rules.
+            if piece.sew.is_some() && gp.layer == dxf_aama::layer::BOUNDARY {
+                on_cut.push((at, growth));
+                continue;
+            }
+            if let Some((r, d)) = raw_ring
+                .iter()
+                .enumerate()
+                .map(|(r, p)| (r, p.distance(at)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                && d <= MATCH_M
+            {
+                raw_tagged.entry(r).or_insert_with(|| growth.clone());
+            }
             if let Some(i) = (0..n).find(|i| poly.points[*i].distance(at) <= MATCH_M) {
                 // Keep one entry without conflict if the same corner repeats its rule on
                 // both layer 1 and layer 14 (no seam allowance).
@@ -687,6 +706,15 @@ pub fn attach(
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             match on_edge {
                 Some((i, _)) if poly.curves.contains_key(&poly.edges[i]) => {
+                    if let Some((r, d)) = raw_ring
+                        .iter()
+                        .enumerate()
+                        .map(|(r, p)| (r, p.distance(at)))
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        && d <= CURVE_MATCH_M
+                    {
+                        raw_tagged.entry(r).or_insert_with(|| growth.clone());
+                    }
                     let t = parameter(controls(&poly, i), at);
                     let list = on_curves.entry(i).or_default();
                     if !list.iter().any(|(_, prev, _)| prev.distance(at) <= 1e-6) {
@@ -713,12 +741,71 @@ pub fn attach(
                     })
                     .expect("an outline has points");
                 corners.entry(i).or_insert_with(|| growth.clone());
+                if raw_len > 0 {
+                    let r = (0..raw_len)
+                        .min_by(|a, b| {
+                            raw_ring[*a]
+                                .distance(*at)
+                                .total_cmp(&raw_ring[*b].distance(*at))
+                        })
+                        .expect("an outline has points");
+                    raw_tagged.entry(r).or_insert_with(|| growth.clone());
+                }
             }
             notes.push(format!(
                 "{}: grade rules read from the cut line's corners",
                 piece.name
             ));
         }
+        // Compute the CAD arc-length-interpolated growth field on every vertex of the raw
+        // sew outline (linear interpolation by arc length between neighbouring tagged raw
+        // vertices, matching `tag_line` and `apply::point_deltas`).
+        let raw_growth: Vec<BTreeMap<String, DVec2>> = if !raw_tagged.is_empty() && raw_len >= 3 {
+            let seg_len: Vec<f64> = (0..raw_len)
+                .map(|r| raw_ring[r].distance(raw_ring[(r + 1) % raw_len]))
+                .collect();
+            (0..raw_len)
+                .map(|r| {
+                    if let Some(g) = raw_tagged.get(&r) {
+                        return g.clone();
+                    }
+                    let (mut p, mut back) = (r, 0.);
+                    loop {
+                        p = (p + raw_len - 1) % raw_len;
+                        back += seg_len[p];
+                        if raw_tagged.contains_key(&p) {
+                            break;
+                        }
+                    }
+                    let (mut q, mut ahead) = (r, 0.);
+                    loop {
+                        ahead += seg_len[q];
+                        q = (q + 1) % raw_len;
+                        if raw_tagged.contains_key(&q) {
+                            break;
+                        }
+                    }
+                    let t = if back + ahead > 0. {
+                        back / (back + ahead)
+                    } else {
+                        0.5
+                    };
+                    let gp = &raw_tagged[&p];
+                    let gq = &raw_tagged[&q];
+                    size_ids
+                        .iter()
+                        .map(|id| {
+                            let a = gp.get(id).copied().unwrap_or(DVec2::ZERO);
+                            let b = gq.get(id).copied().unwrap_or(DVec2::ZERO);
+                            (id.clone(), a * (1. - t) + b * t)
+                        })
+                        .collect()
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        let mut poly_raw_idx = map_polygon_to_raw_ring(&poly.points, &raw_ring);
         for (i, edge) in poly.edges.iter().enumerate().take(n) {
             match corners.get(&i) {
                 Some(deltas) => {
@@ -739,54 +826,295 @@ pub fn attach(
                 None => {}
             }
         }
-        // Curve rules: the middle's growth that puts the size's curve nearest its graded
-        // points. A curve grows by (1-t)·start + t·end + 4t(1-t)·middle; the fit starts from
-        // each point's parameter on the base curve, then follows the nearest point of the
-        // grown curve (Gauss-Newton on the distance), since a curve refitted on import is
-        // parameterised a little differently from the one written.
-        for (i, samples) in &on_curves {
-            let j = (i + 1) % n;
-            let edge = poly.edges[*i].clone();
-            let c = controls(&poly, *i);
-            let mut deltas = BTreeMap::new();
-            for size in &size_ids {
-                let ends = apply::point_deltas(&poly, grading.panels.get(panel_id), &group, size)?;
-                let target = |(_, at, growth): &CurvePoint| {
-                    *at + growth.get(size).copied().unwrap_or(DVec2::ZERO)
-                };
-                let grown = |delta: DVec2| {
-                    let bump = delta * (4. / 3.);
-                    [
-                        c[0] + ends[*i],
-                        c[1] + ends[*i] * (2. / 3.) + ends[j] * (1. / 3.) + bump,
-                        c[2] + ends[*i] * (1. / 3.) + ends[j] * (2. / 3.) + bump,
-                        c[3] + ends[j],
-                    ]
-                };
-                let mut delta = DVec2::ZERO;
-                for round in 0..8 {
-                    let curve = grown(delta);
-                    let (mut num, mut den) = (DVec2::ZERO, 0.);
-                    for sample in samples {
-                        let x = target(sample);
-                        let t = if round == 0 {
-                            sample.0
-                        } else {
-                            parameter(curve, x)
-                        };
-                        let w = 4. * t * (1. - t);
-                        num += (x - curves::cubic(curve, t)) * w;
-                        den += w * w;
+        // When an interior moving grade point was not split during import (e.g. `prepare`
+        // called without a rule table), intermediate piecewise-cubic split vertices between
+        // two corners would otherwise interpolate past it. Give any non-corner vertex whose
+        // CAD arc-length growth differs from proportional interpolation its CAD growth.
+        if let Some(raw_idx) = &poly_raw_idx
+            && !raw_growth.is_empty()
+            && !corners.is_empty()
+        {
+            let prop_by_size: BTreeMap<String, Vec<DVec2>> = size_ids
+                .iter()
+                .filter(|id| !group.is_base(id))
+                .map(|id| {
+                    Ok((
+                        id.clone(),
+                        apply::point_deltas(&poly, grading.panels.get(panel_id), &group, id)?,
+                    ))
+                })
+                .collect::<Result<_, String>>()?;
+            for (i, edge) in poly.edges.iter().enumerate().take(n) {
+                if corners.contains_key(&i) {
+                    continue;
+                }
+                let r = raw_idx[i];
+                let differs = prop_by_size.iter().any(|(id, prop)| {
+                    let cad = raw_growth[r].get(id).copied().unwrap_or(DVec2::ZERO);
+                    cad.distance(prop[i]) > TOLERANCE
+                });
+                if differs {
+                    let deltas = raw_growth[r]
+                        .iter()
+                        .filter(|(id, d)| !group.is_base(id) && **d != DVec2::ZERO)
+                        .map(|(k, v)| (k.clone(), *v))
+                        .collect();
+                    grading.set_rule(
+                        &Target::Point {
+                            panel: panel_id.clone(),
+                            edge: edge.clone(),
+                        },
+                        Rule { deltas, step: None },
+                    )?;
+                }
+            }
+        }
+        // Adaptive de Casteljau refinement of curved edges whose graded residual against the
+        // CAD arc-length-interpolated raw outline still exceeds tolerance after fitting a
+        // symmetric `Target::Curve` bump (e.g., an unsplit interior moving grade point when
+        // `prepare` was called without a rule table, or an asymmetric cubic whose
+        // antisymmetric parameterization residual exceeds tolerance). Base-size geometry,
+        // seam allowances and notch positions/keepouts are preserved verbatim.
+        const CURVE_GRADE_SPLIT_TOL_M: f64 = 0.15e-3;
+        const DENSE_CURVE_GRADE_SPLIT_TOL_M: f64 = 0.40e-3;
+        const MAX_CURVE_SPLITS: usize = 16;
+        let mut poly_modified = false;
+        if !panel_has_seams
+            && !raw_growth.is_empty()
+            && !corners.is_empty()
+            && let Some(raw_idx) = poly_raw_idx.as_mut()
+        {
+            for _ in 0..MAX_CURVE_SPLITS {
+                let cur_n = poly.points.len();
+                let ends_by_size: BTreeMap<String, Vec<DVec2>> = size_ids
+                    .iter()
+                    .filter(|id| !group.is_base(id))
+                    .map(|id| {
+                        Ok((
+                            id.clone(),
+                            apply::point_deltas(&poly, grading.panels.get(panel_id), &group, id)?,
+                        ))
+                    })
+                    .collect::<Result<_, String>>()?;
+                let mut worst_split: Option<(f64, usize, usize, f64)> = None;
+                for i in 0..cur_n {
+                    if !poly.curves.contains_key(&poly.edges[i]) {
+                        continue;
                     }
-                    if den <= 0. {
-                        break;
+                    let j = (i + 1) % cur_n;
+                    let c = controls(&poly, i);
+                    let mut raw_samples: Vec<(usize, f64, DVec2)> = vec![];
+                    let mut r = (raw_idx[i] + 1) % raw_len;
+                    while r != raw_idx[j] {
+                        let t = parameter(c, raw_ring[r]);
+                        raw_samples.push((r, t, curves::cubic(c, t)));
+                        r = (r + 1) % raw_len;
                     }
-                    let step = num / den;
-                    delta += step;
-                    if step.length() < 1e-9 {
-                        break;
+                    if raw_samples.is_empty() {
+                        continue;
+                    }
+                    let mut edge_worst_err = 0.0_f64;
+                    let mut edge_worst_k = 0usize;
+                    for (size, ends) in &ends_by_size {
+                        let sz_samples: Vec<(f64, DVec2, DVec2)> = raw_samples
+                            .iter()
+                            .map(|&(r, t, base_at)| {
+                                let g = raw_growth[r].get(size).copied().unwrap_or(DVec2::ZERO);
+                                (t, base_at, g)
+                            })
+                            .collect();
+                        let (_, err, k) = fit_curve_bump(c, ends[i], ends[j], &sz_samples);
+                        if err > edge_worst_err {
+                            edge_worst_err = err;
+                            edge_worst_k = k;
+                        }
+                    }
+                    let tagged_interior: Vec<usize> = raw_samples
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, &(r, _, _))| raw_tagged.contains_key(&r))
+                        .map(|(k, _)| k)
+                        .collect();
+                    let dense_curve_tags = !tagged_interior.is_empty()
+                        && tagged_interior.len() * 3 >= raw_samples.len();
+                    let tol = if dense_curve_tags {
+                        DENSE_CURVE_GRADE_SPLIT_TOL_M
+                    } else {
+                        CURVE_GRADE_SPLIT_TOL_M
+                    };
+                    if edge_worst_err <= tol {
+                        continue;
+                    }
+                    // Prefer splitting at an interior tagged raw vertex on this edge when
+                    // one exists (e.g., unsplit moving grade point from `prepare()` without
+                    // rules), else at the sample of largest residual; shift away from any
+                    // notch keepout on this edge so notches stay untouched.
+                    let preferred_k = if !tagged_interior.is_empty() && !dense_curve_tags {
+                        tagged_interior
+                            .into_iter()
+                            .min_by_key(|&k| k.abs_diff(edge_worst_k))
+                            .unwrap_or(edge_worst_k)
+                    } else {
+                        edge_worst_k
+                    };
+                    let clear_k = (0..raw_samples.len())
+                        .filter(|&k| {
+                            let t = raw_samples[k].1;
+                            (0.02..=0.98).contains(&t) && cubic_split_is_clear(&poly, i, t)
+                        })
+                        .min_by_key(|&k| k.abs_diff(preferred_k));
+                    let Some(chosen_k) = clear_k else {
+                        continue;
+                    };
+                    let (r_split, t_split, _) = raw_samples[chosen_k];
+                    if worst_split.is_none_or(|(best, _, _, _)| edge_worst_err > best) {
+                        worst_split = Some((edge_worst_err, i, r_split, t_split));
                     }
                 }
+                let Some((_, edge_i, r_split, t_split)) = worst_split else {
+                    break;
+                };
+                let Some(new_edge) = split_cubic_edge(&mut poly, edge_i, t_split) else {
+                    break;
+                };
+                poly_modified = true;
+                raw_idx.insert(edge_i + 1, r_split);
+                // Shift `corners` indices after `edge_i` and record the new split vertex's
+                // exact CAD growth rule (or proportional if it already matches).
+                corners = corners
+                    .into_iter()
+                    .map(|(idx, g)| (if idx > edge_i { idx + 1 } else { idx }, g))
+                    .collect();
+                let deltas: BTreeMap<String, DVec2> = raw_growth[r_split]
+                    .iter()
+                    .filter(|(id, d)| !group.is_base(id) && **d != DVec2::ZERO)
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect();
+                if raw_tagged.contains_key(&r_split) {
+                    corners.insert(edge_i + 1, raw_growth[r_split].clone());
+                    grading.set_rule(
+                        &Target::Point {
+                            panel: panel_id.clone(),
+                            edge: new_edge,
+                        },
+                        Rule { deltas, step: None },
+                    )?;
+                } else {
+                    grading.set_grade_point(panel_id, &new_edge, false);
+                    let differs = size_ids.iter().filter(|id| !group.is_base(id)).try_fold(
+                        false,
+                        |acc, id| -> Result<bool, String> {
+                            if acc {
+                                return Ok(true);
+                            }
+                            let prop = apply::point_deltas(
+                                &poly,
+                                grading.panels.get(panel_id),
+                                &group,
+                                id,
+                            )?;
+                            let cad = raw_growth[r_split].get(id).copied().unwrap_or(DVec2::ZERO);
+                            Ok(cad.distance(prop[edge_i + 1]) > TOLERANCE)
+                        },
+                    )?;
+                    if differs {
+                        grading.set_rule(
+                            &Target::Point {
+                                panel: panel_id.clone(),
+                                edge: new_edge,
+                            },
+                            Rule { deltas, step: None },
+                        )?;
+                    }
+                }
+            }
+        }
+        if poly_modified && let Some(panel) = template.panels.iter_mut().find(|p| &p.id == panel_id)
+        {
+            panel.polygon = Some(poly.clone());
+        }
+        let n = poly.points.len();
+        // Curve rules: the middle's growth that puts each curved boundary nearest its
+        // CAD-graded raw samples. A cubic grows by `(1-t)·start + t·end + 4t(1-t)·middle`;
+        // fitting against the arc-length-interpolated CAD growth field along every curved
+        // edge reproduces both explicit curve rules and the CAD's arc-length grading even
+        // when a refitted cubic has non-uniform Bézier parameterization (`u(t) != t`).
+        let ends_by_size: BTreeMap<String, Vec<DVec2>> = size_ids
+            .iter()
+            .filter(|id| !group.is_base(id))
+            .map(|id| {
+                Ok((
+                    id.clone(),
+                    apply::point_deltas(&poly, grading.panels.get(panel_id), &group, id)?,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
+        for i in 0..n {
+            let edge = &poly.edges[i];
+            if !poly.curves.contains_key(edge) {
+                continue;
+            }
+            let j = (i + 1) % n;
+            let c = controls(&poly, i);
+            let mut samples: Vec<CurvePoint> = vec![];
+            if let Some(raw_idx) = &poly_raw_idx
+                && !raw_growth.is_empty()
+            {
+                let mut r = (raw_idx[i] + 1) % raw_len;
+                while r != raw_idx[j] {
+                    let t = parameter(c, raw_ring[r]);
+                    let base_at = curves::cubic(c, t);
+                    samples.push((t, base_at, raw_growth[r].clone()));
+                    r = (r + 1) % raw_len;
+                }
+            }
+            if !poly_modified && let Some(explicit) = on_curves.get(&i) {
+                for (t, at, growth) in explicit {
+                    if !samples
+                        .iter()
+                        .any(|(_, prev, _)| prev.distance(*at) <= 1e-6)
+                    {
+                        samples.push((*t, curves::cubic(c, *t), growth.clone()));
+                    }
+                }
+            }
+            if samples.len() < 5 && !corners.is_empty() {
+                // Coarse curved span: synthesize arc-length-interpolated samples along `c`
+                // so asymmetric Bézier handles still follow arc-length grading.
+                const ARC_STEPS: usize = 16;
+                let pts: Vec<DVec2> = (0..=ARC_STEPS)
+                    .map(|k| curves::cubic(c, k as f64 / ARC_STEPS as f64))
+                    .collect();
+                let mut cum = Vec::with_capacity(ARC_STEPS + 1);
+                cum.push(0.);
+                for w in pts.windows(2) {
+                    cum.push(cum.last().unwrap() + w[0].distance(w[1]));
+                }
+                let total = cum.last().copied().unwrap_or(0.);
+                if total > 1e-9 {
+                    for k in 1..ARC_STEPS {
+                        let t = k as f64 / ARC_STEPS as f64;
+                        let u = cum[k] / total;
+                        let growth: BTreeMap<String, DVec2> = ends_by_size
+                            .iter()
+                            .map(|(id, ends)| (id.clone(), ends[i] * (1. - u) + ends[j] * u))
+                            .collect();
+                        samples.push((t, pts[k], growth));
+                    }
+                }
+            }
+            if samples.is_empty() {
+                continue;
+            }
+            let mut deltas = BTreeMap::new();
+            for (size, ends) in &ends_by_size {
+                let sz_samples: Vec<(f64, DVec2, DVec2)> = samples
+                    .iter()
+                    .map(|(t, at, growth)| {
+                        (*t, *at, growth.get(size).copied().unwrap_or(DVec2::ZERO))
+                    })
+                    .collect();
+                let (delta, _, _) = fit_curve_bump(c, ends[i], ends[j], &sz_samples);
                 if delta.length() > TOLERANCE {
                     deltas.insert(size.clone(), delta);
                 }
@@ -795,7 +1123,7 @@ pub fn attach(
                 grading.set_rule(
                     &Target::Curve {
                         panel: panel_id.clone(),
-                        edge,
+                        edge: edge.clone(),
                     },
                     Rule { deltas, step: None },
                 )?;
@@ -885,6 +1213,212 @@ fn direction_at(points: &[DVec2], share: f64) -> (DVec2, DVec2) {
         left -= len;
     }
     (points[points.len() - 1], DVec2::X)
+}
+
+/// Fit the symmetric middle-curve growth (`Target::Curve` bump) for one curved boundary in
+/// one size against `(t_base, base_at, growth)` target samples by Gauss-Newton on geometric
+/// distance. Returns `(delta, worst_residual_m, worst_sample_index)`.
+fn fit_curve_bump(
+    c: [DVec2; 4],
+    end_i: DVec2,
+    end_j: DVec2,
+    samples: &[(f64, DVec2, DVec2)],
+) -> (DVec2, f64, usize) {
+    let grown = |delta: DVec2| {
+        let bump = delta * (4. / 3.);
+        [
+            c[0] + end_i,
+            c[1] + end_i * (2. / 3.) + end_j * (1. / 3.) + bump,
+            c[2] + end_i * (1. / 3.) + end_j * (2. / 3.) + bump,
+            c[3] + end_j,
+        ]
+    };
+    let mut delta = DVec2::ZERO;
+    for round in 0..8 {
+        let curve = grown(delta);
+        let (mut num, mut den) = (DVec2::ZERO, 0.);
+        for &(t0, at, growth) in samples {
+            let x = at + growth;
+            let t = if round == 0 { t0 } else { parameter(curve, x) };
+            let w = 4. * t * (1. - t);
+            num += (x - curves::cubic(curve, t)) * w;
+            den += w * w;
+        }
+        if den <= 0. {
+            break;
+        }
+        let step = num / den;
+        delta += step;
+        if step.length() < 1e-9 {
+            break;
+        }
+    }
+    let curve = grown(delta);
+    let (mut worst_err, mut worst_k) = (0.0_f64, 0usize);
+    for (k, &(_, at, growth)) in samples.iter().enumerate() {
+        let x = at + growth;
+        let t = parameter(curve, x);
+        let err = x.distance(curves::cubic(curve, t));
+        if err > worst_err {
+            worst_err = err;
+            worst_k = k;
+        }
+    }
+    (delta, worst_err, worst_k)
+}
+
+/// Whether splitting curved boundary `edge_idx` at Bézier parameter `t` leaves both halves
+/// non-degenerate and outside every notch's end clearance on that edge.
+fn cubic_split_is_clear(poly: &PolygonPattern, edge_idx: usize, t: f64) -> bool {
+    let n = poly.points.len();
+    if edge_idx >= n || !(0.01..=0.99).contains(&t) {
+        return false;
+    }
+    let edge_name = &poly.edges[edge_idx];
+    let Some(&[c1, c2]) = poly.curves.get(edge_name) else {
+        return false;
+    };
+    let p0 = poly.points[edge_idx];
+    let p3 = poly.points[(edge_idx + 1) % n];
+    let p01 = p0.lerp(c1, t);
+    let p12 = c1.lerp(c2, t);
+    let p23 = c2.lerp(p3, t);
+    let p012 = p01.lerp(p12, t);
+    let p123 = p12.lerp(p23, t);
+    let mid = p012.lerp(p123, t);
+    let Some(len_left) = curves::flatten([p0, p01, p012, mid], curves::FLATNESS_M)
+        .ok()
+        .map(|f| polyline_length(&f))
+    else {
+        return false;
+    };
+    let Some(len_right) = curves::flatten([mid, p123, p23, p3], curves::FLATNESS_M)
+        .ok()
+        .map(|f| polyline_length(&f))
+    else {
+        return false;
+    };
+    let len_total = len_left + len_right;
+    if len_left < 1e-4 || len_right < 1e-4 || len_total <= 0. {
+        return false;
+    }
+    if let Some(notches) = poly.notches.get(edge_name) {
+        for notch in notches {
+            let s = notch.at * len_total;
+            if (s - len_left).abs() < markings::end_clearance(notch) + 0.0005 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Split curved boundary `edge_idx` of `poly` at Bézier parameter `t` via exact de Casteljau
+/// subdivision, preserving base-size geometry, seam allowances, and notch positions/keepouts.
+/// Returns the new second-half edge name, or `None` if splitting would violate notch keepouts.
+fn split_cubic_edge(poly: &mut PolygonPattern, edge_idx: usize, t: f64) -> Option<String> {
+    let n = poly.points.len();
+    if edge_idx >= n || !(0.01..=0.99).contains(&t) {
+        return None;
+    }
+    let edge_name = poly.edges[edge_idx].clone();
+    let [c1, c2] = *poly.curves.get(&edge_name)?;
+    let p0 = poly.points[edge_idx];
+    let p3 = poly.points[(edge_idx + 1) % n];
+    let p01 = p0.lerp(c1, t);
+    let p12 = c1.lerp(c2, t);
+    let p23 = c2.lerp(p3, t);
+    let p012 = p01.lerp(p12, t);
+    let p123 = p12.lerp(p23, t);
+    let mid = p012.lerp(p123, t);
+    let left = [p0, p01, p012, mid];
+    let right = [mid, p123, p23, p3];
+    let len_left = curves::flatten(left, curves::FLATNESS_M)
+        .ok()
+        .map(|f| polyline_length(&f))?;
+    let len_right = curves::flatten(right, curves::FLATNESS_M)
+        .ok()
+        .map(|f| polyline_length(&f))?;
+    let len_total = len_left + len_right;
+    if len_left < 1e-4 || len_right < 1e-4 || len_total <= 0. {
+        return None;
+    }
+    // Never place a split inside a notch's end clearance.
+    if let Some(notches) = poly.notches.get(&edge_name) {
+        for notch in notches {
+            let s = notch.at * len_total;
+            if (s - len_left).abs() < markings::end_clearance(notch) + 0.0005 {
+                return None;
+            }
+        }
+    }
+    let mut serial = poly.edges.len() + 1;
+    let new_edge = loop {
+        let candidate = format!("edge_{serial}");
+        if !poly.edges.contains(&candidate) {
+            break candidate;
+        }
+        serial += 1;
+    };
+    poly.points.insert(edge_idx + 1, mid);
+    poly.edges.insert(edge_idx + 1, new_edge.clone());
+    poly.curves.insert(edge_name.clone(), [p01, p012]);
+    poly.curves.insert(new_edge.clone(), [p123, p23]);
+    if let Some(&width) = poly.seam_allowances.get(&edge_name) {
+        poly.seam_allowances.insert(new_edge.clone(), width);
+    }
+    if let Some(notches) = poly.notches.remove(&edge_name) {
+        let mut left_notches = vec![];
+        let mut right_notches = vec![];
+        for mut notch in notches {
+            let s = notch.at * len_total;
+            if s < len_left {
+                notch.at = s / len_left;
+                left_notches.push(notch);
+            } else {
+                notch.at = (s - len_left) / len_right;
+                right_notches.push(notch);
+            }
+        }
+        if !left_notches.is_empty() {
+            poly.notches.insert(edge_name, left_notches);
+        }
+        if !right_notches.is_empty() {
+            poly.notches.insert(new_edge.clone(), right_notches);
+        }
+    }
+    Some(new_edge)
+}
+
+/// Map each polygon vertex to its corresponding vertex on the CCW raw sew ring in strict
+/// cyclic order, returning `None` if the polygon vertices do not partition `raw_ring`.
+fn map_polygon_to_raw_ring(poly_pts: &[DVec2], raw_ring: &[DVec2]) -> Option<Vec<usize>> {
+    let n = poly_pts.len();
+    let m = raw_ring.len();
+    if n < 3 || m < n {
+        return None;
+    }
+    let mut indices = Vec::with_capacity(n);
+    for p in poly_pts {
+        let (r, d) = raw_ring
+            .iter()
+            .enumerate()
+            .map(|(r, q)| (r, q.distance(*p)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        if d > CURVE_MATCH_M {
+            return None;
+        }
+        indices.push(r);
+    }
+    let mut total_step = 0usize;
+    for i in 0..n {
+        let step = (indices[(i + 1) % n] + m - indices[i]) % m;
+        if step == 0 {
+            return None;
+        }
+        total_step += step;
+    }
+    (total_step == m).then_some(indices)
 }
 
 /// Distance from `x` to a closed ring.

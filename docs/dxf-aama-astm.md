@@ -94,17 +94,20 @@ step.
   segments to the cut line, to 0.01 mm. Without a sew line, the cut line is the outline and
   there is no allowance.
 - Boundaries split at the turn points that lie on the sew line, and also at outline
-  grade-rule points (layer 14 when a sew line is present, else layer 1 or 14) **only when**
-  a `.rul` grade rule table is active and that point's rule actually moves in at least one
-  size, so moving graded outline points become exact boundary endpoints without shattering
-  curves when a CAD tags every vertex with `# n`. Without a `.rul` table, or for rules with
-  zero growth in every size, interior grade-rule points do not split the curve (their count
-  is noted on the piece) and the sew line keeps its piecewise cubic fit between turn points.
-  Without any turn or moving grade points, the sew line is split at its corners, where it
-  turns more than 30°. Each run between split points is fitted as one cubic when one fits
-  within 0.1 mm and keeps its length within 0.02 mm; otherwise it is split recursively at
-  the sample of largest error into piecewise cubics within the same tolerances, keeping the
-  split points exact and falling back to straight segments only at two-sample spans.
+  grade-rule points across all non-notch, non-internal, non-cutout outline layers (layer 14
+  sew, legacy layer 5, point layers 2/3/13, layer 1 when no separate sew line exists, or
+  cut-line rules on layer 1 projected onto the nearest sew vertex when a sew line carries no
+  rules of its own) **only when** a `.rul` grade rule table is active and that point's rule
+  actually moves in at least one size, so moving graded outline points become exact boundary
+  endpoints without shattering curves when a CAD tags every vertex with `# n`. Without a
+  `.rul` table, or for rules with zero growth in every size, interior grade-rule points do
+  not split the curve (their count is noted on the piece) and the sew line keeps its
+  piecewise cubic fit between turn points. Without any turn or moving grade points, the sew
+  line is split at its corners, where it turns more than 30°. Each run between split points
+  is fitted as one cubic when one fits within 0.1 mm and keeps its length within 0.02 mm;
+  otherwise it is split recursively at the sample of largest error into piecewise cubics
+  within the same tolerances, keeping the split points exact and falling back to straight
+  segments only at two-sample spans.
 - Notches written as points on layers 4 and 80–83, or as lines on layer 4. Each is followed
   inward onto the sew line and placed on its boundary by length. Piecewise curve fitting avoids
   placing interior splits inside a notch's end clearance (with a neighbouring-boundary fallback

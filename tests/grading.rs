@@ -2511,3 +2511,559 @@ END
         );
     }
 }
+
+struct SyntheticCadFixture {
+    dxf: String,
+    rul: String,
+    sew_m: Vec<DVec2>,
+    specs: Vec<(usize, [DVec2; 3])>,
+}
+
+/// Build a handmade synthetic CAD-like front panel (~586 mm wide in base Size2, ~2247 mm
+/// perimeter) whose upper contour between two turn points is a smooth 96-sample curve
+/// combining a deep curved arch and a flatter asymmetric sweep (not representable by a single
+/// cubic), with graded points at the corners and inside the curve whose growths differ
+/// between sizes (`Size1`, `Size2` base, `Size3`, order +-8..10 mm X, +-6..14 mm Y).
+///
+/// `rule_layer` controls where `# n` grade-rule texts are placed (e.g. layer 1, 5, or 14);
+/// when `with_sew_allowance` is true, layer 14 holds the sew line and layer 1 holds a 10 mm
+/// outward cut line.
+fn synthetic_cad_curved_grading_fixture(
+    rule_layer: u32,
+    with_sew_allowance: bool,
+) -> SyntheticCadFixture {
+    use std::fmt::Write as _;
+
+    // Smooth 96-sample curve from right side-seam top (586, 400) over a deep asymmetric
+    // arch/neckline sweep to left top corner (0, 620). Every interior sample is C^2 smooth
+    // (no kinks > 30 deg); two distinct curvature regimes make a single cubic impossible.
+    let n_samples = 96usize;
+    let curve_mm: Vec<(f64, f64)> = (0..=n_samples)
+        .map(|k| {
+            let s = k as f64 / n_samples as f64;
+            let x = 586.0 * (1.0 - s);
+            let smooth = s * s * (3.0 - 2.0 * s);
+            let y = 400.0 + 220.0 * smooth
+                - 85.0 * (std::f64::consts::PI * s).sin() * (1.0 - s) * (1.0 - s)
+                + 28.0 * (2.0 * std::f64::consts::PI * s).sin() * s;
+            (x, y)
+        })
+        .collect();
+
+    // Closed CCW sew ring in DXF coordinates (+Y up), millimetres:
+    // bottom-left (0,0) -> bottom-right (586,0) -> curve[0..=96] ending at (0,620).
+    let mut sew_mm = vec![(0.0, 0.0), (586.0, 0.0)];
+    sew_mm.extend_from_slice(&curve_mm);
+
+    // Outward 10 mm offset for optional cut line on layer 1.
+    let cut_mm: Vec<(f64, f64)> = {
+        let m = sew_mm.len();
+        (0..m)
+            .map(|i| {
+                let prev = DVec2::new(sew_mm[(i + m - 1) % m].0, sew_mm[(i + m - 1) % m].1);
+                let cur = DVec2::new(sew_mm[i].0, sew_mm[i].1);
+                let next = DVec2::new(sew_mm[(i + 1) % m].0, sew_mm[(i + 1) % m].1);
+                let d1 = (cur - prev).normalize();
+                let d2 = (next - cur).normalize();
+                let n1 = DVec2::new(d1.y, -d1.x);
+                let n2 = DVec2::new(d2.y, -d2.x);
+                let bis = n1 + n2;
+                let denom = bis.dot(n1).max(0.25);
+                let off = cur + bis * (10.0 / denom);
+                (off.x, off.y)
+            })
+            .collect()
+    };
+
+    // Graded vertices along `sew_mm`:
+    // - 4 turn corners: 0=(0,0), 1=(586,0), 2=curve[0]=(586,400), 98=curve[96]=(0,620)
+    // - 2 interior curve points: index 2+30=32 and index 2+64=66 whose growths differ from
+    //   linear interpolation between the endpoints (order +-8..10 mm X, +-6..14 mm Y).
+    // Width across hem grows 566 / 586 / 606 mm (+-10 mm per side, +-20 mm total).
+    let graded_raw: Vec<(usize, i64, [DVec2; 3])> = vec![
+        (
+            0,
+            1,
+            [
+                DVec2::new(10.0, 8.0) * MM,
+                DVec2::ZERO,
+                DVec2::new(-10.0, -8.0) * MM,
+            ],
+        ),
+        (
+            1,
+            2,
+            [
+                DVec2::new(-10.0, 8.0) * MM,
+                DVec2::ZERO,
+                DVec2::new(10.0, -8.0) * MM,
+            ],
+        ),
+        (
+            2,
+            3,
+            [
+                DVec2::new(-10.0, -4.0) * MM,
+                DVec2::ZERO,
+                DVec2::new(10.0, 4.0) * MM,
+            ],
+        ),
+        (
+            2 + 30,
+            10,
+            [
+                DVec2::new(-3.0, -14.0) * MM,
+                DVec2::ZERO,
+                DVec2::new(3.0, 12.0) * MM,
+            ],
+        ),
+        (
+            2 + 64,
+            11,
+            [
+                DVec2::new(5.0, -6.0) * MM,
+                DVec2::ZERO,
+                DVec2::new(-5.0, 8.0) * MM,
+            ],
+        ),
+        (
+            2 + n_samples,
+            4,
+            [
+                DVec2::new(10.0, -10.0) * MM,
+                DVec2::ZERO,
+                DVec2::new(-10.0, 10.0) * MM,
+            ],
+        ),
+    ];
+
+    let write_poly = |out: &mut String, layer: u32, pts: &[(f64, f64)]| {
+        writeln!(
+            out,
+            "0\nPOLYLINE\n8\n{layer}\n66\n1\n10\n0\n20\n0\n30\n0\n70\n1"
+        )
+        .unwrap();
+        for (x, y) in pts {
+            writeln!(out, "0\nVERTEX\n8\n{layer}\n10\n{x:.4}\n20\n{y:.4}\n30\n0").unwrap();
+        }
+        writeln!(out, "0\nSEQEND\n8\n{layer}").unwrap();
+    };
+    let write_point = |out: &mut String, layer: u32, (x, y): (f64, f64)| {
+        writeln!(out, "0\nPOINT\n8\n{layer}\n10\n{x:.4}\n20\n{y:.4}\n30\n0").unwrap();
+    };
+    let write_rule = |out: &mut String, layer: u32, (x, y): (f64, f64), id: i64| {
+        writeln!(
+            out,
+            "0\nTEXT\n8\n{layer}\n10\n{x:.4}\n20\n{y:.4}\n30\n0\n40\n5\n1\n# {id}"
+        )
+        .unwrap();
+    };
+
+    let mut entities = String::new();
+    if with_sew_allowance {
+        write_poly(&mut entities, 1, &cut_mm);
+        write_poly(&mut entities, 14, &sew_mm);
+        for &idx in &[0usize, 1, 2, 2 + n_samples] {
+            write_point(&mut entities, 2, sew_mm[idx]);
+            write_point(&mut entities, 2, cut_mm[idx]);
+        }
+        for idx in 3..(2 + n_samples) {
+            write_point(&mut entities, 3, sew_mm[idx]);
+            write_point(&mut entities, 3, cut_mm[idx]);
+        }
+    } else {
+        write_poly(&mut entities, 1, &sew_mm);
+        for &idx in &[0usize, 1, 2, 2 + n_samples] {
+            write_point(&mut entities, 2, sew_mm[idx]);
+        }
+        for &pt in &sew_mm[3..(2 + n_samples)] {
+            write_point(&mut entities, 3, pt);
+        }
+    }
+    // Grain line (7) and horizontal grade reference line (5).
+    entities.push_str("0\nLINE\n8\n7\n10\n293\n20\n80\n30\n0\n11\n293\n21\n420\n31\n0\n");
+    entities.push_str("0\nLINE\n8\n5\n10\n120\n20\n220\n30\n0\n11\n460\n21\n220\n31\n0\n");
+
+    for &(idx, id, _) in &graded_raw {
+        let pt = if with_sew_allowance && rule_layer == 1 {
+            cut_mm[idx]
+        } else {
+            sew_mm[idx]
+        };
+        write_rule(&mut entities, rule_layer, pt, id);
+    }
+
+    let dxf_text = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n\
+         0\nBLOCK\n8\n0\n2\nSYNTH_FRONT_SIZE2\n70\n0\n10\n0\n20\n0\n30\n0\n3\nSYNTH_FRONT_SIZE2\n\
+         {entities}\
+         0\nTEXT\n8\n1\n10\n120\n20\n300\n30\n0\n40\n5\n1\nPiece Name: SynthFront\n\
+         0\nTEXT\n8\n1\n10\n120\n20\n285\n30\n0\n40\n5\n1\nQuantity: 1,0\n\
+         0\nTEXT\n8\n1\n10\n120\n20\n270\n30\n0\n40\n5\n1\nSize: Size2\n\
+         0\nENDBLK\n8\n0\n\
+         0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-20\n30\n0\n40\n5\n1\nStyle Name: Synth Curved Hoodie\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-30\n30\n0\n40\n5\n1\nSample Size: Size2\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-40\n30\n0\n40\n5\n1\nGrade Rule Table: SYNTH_CURVE\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-50\n30\n0\n40\n5\n1\nUnits: METRIC\n\
+         0\nINSERT\n8\n1\n2\nSYNTH_FRONT_SIZE2\n10\n0\n20\n0\n30\n0\n\
+         0\nENDSEC\n0\nEOF\n"
+    );
+
+    let mut rul_text = String::from(
+        "AUTHOR: Handmade;Test;1.0\n\
+         CREATION DATE: 12-12-2026\n\
+         CREATION TIME: 12:00\n\
+         UNITS: METRIC\n\
+         GRADE RULE TABLE: SYNTH_CURVE\n\
+         NUMBER OF SIZES: 3\n\
+         SIZE LIST: Size1 Size2 Size3\n\
+         SAMPLE SIZE: Size2\n",
+    );
+    for &(_, id, deltas) in &graded_raw {
+        writeln!(
+            rul_text,
+            "RULE: DELTA {id}\n{:.2}, {:.2} {:.2}, {:.2} {:.2}, {:.2}",
+            deltas[0].x / MM,
+            deltas[0].y / MM,
+            deltas[1].x / MM,
+            deltas[1].y / MM,
+            deltas[2].x / MM,
+            deltas[2].y / MM
+        )
+        .unwrap();
+    }
+    rul_text.push_str("END\n");
+
+    let sew_m: Vec<DVec2> = sew_mm
+        .iter()
+        .map(|&(x, y)| DVec2::new(x * MM, y * MM))
+        .collect();
+    let specs: Vec<(usize, [DVec2; 3])> = graded_raw
+        .into_iter()
+        .map(|(idx, _, deltas)| (idx, deltas))
+        .collect();
+    SyntheticCadFixture {
+        dxf: dxf_text,
+        rul: rul_text,
+        sew_m,
+        specs,
+    }
+}
+
+/// CAD arc-length-interpolated graded contour in material coordinates for `size_idx`,
+/// matching the DXF-AAMA / `.rul` convention documented in `docs/grading.md` and
+/// `grading::dxf::tag_line`: graded vertices move by their rule, untagged vertices move by
+/// linear interpolation by base arc length between their neighbouring graded vertices.
+fn cad_reference_contour_material(
+    sew_dxf_m: &[DVec2],
+    graded_specs: &[(usize, [DVec2; 3])],
+    size_idx: usize,
+) -> Vec<DVec2> {
+    let n = sew_dxf_m.len();
+    let (lo, hi) = sew_dxf_m.iter().fold(
+        (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)),
+        |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+    );
+    let to_mat = |p: DVec2| DVec2::new(p.x - lo.x, hi.y - p.y);
+    let tagged: BTreeMap<usize, DVec2> = graded_specs
+        .iter()
+        .map(|&(idx, deltas)| (idx, deltas[size_idx]))
+        .collect();
+    let seg_len = |i: usize| sew_dxf_m[i].distance(sew_dxf_m[(i + 1) % n]);
+    (0..n)
+        .map(|i| {
+            let growth_dxf = if let Some(&g) = tagged.get(&i) {
+                g
+            } else {
+                let (mut p, mut back) = (i, 0.0);
+                loop {
+                    p = (p + n - 1) % n;
+                    back += seg_len(p);
+                    if tagged.contains_key(&p) {
+                        break;
+                    }
+                }
+                let (mut q, mut ahead) = (i, 0.0);
+                loop {
+                    ahead += seg_len(q);
+                    q = (q + 1) % n;
+                    if tagged.contains_key(&q) {
+                        break;
+                    }
+                }
+                let t = if back + ahead > 0.0 {
+                    back / (back + ahead)
+                } else {
+                    0.5
+                };
+                tagged[&p] * (1.0 - t) + tagged[&q] * t
+            };
+            to_mat(sew_dxf_m[i] + growth_dxf)
+        })
+        .collect()
+}
+
+fn closed_perimeter(ring: &[DVec2]) -> f64 {
+    let n = ring.len();
+    (0..n).map(|i| ring[i].distance(ring[(i + 1) % n])).sum()
+}
+
+/// Dense closed outline of a `PolygonPattern` sampled at 0.01 mm flatness so distance and
+/// perimeter reflect the true graded Bézier curves rather than coarse flattening chords.
+fn dense_outline(poly: &fashioncraft::garment::polygon::PolygonPattern) -> Vec<DVec2> {
+    let mut pts = vec![];
+    let n = poly.points.len();
+    for i in 0..n {
+        let a = poly.points[i];
+        let b = poly.points[(i + 1) % n];
+        if let Some(&[c1, c2]) = poly.curves.get(&poly.edges[i]) {
+            let flat = curves::flatten([a, c1, c2, b], 1e-5).unwrap();
+            pts.extend_from_slice(&flat[..flat.len() - 1]);
+        } else {
+            pts.push(a);
+        }
+    }
+    pts
+}
+
+/// Regression test for Round 4: grading a densely sampled smooth CAD curve (96 points between
+/// two turn points, with graded endpoints and interior graded curve points across 3 sizes)
+/// must follow the CAD's arc-length-interpolated graded contour within <= 0.25 mm worst-point
+/// gap and <= 0.20 mm perimeter error in every size, regardless of whether `# n` sits on
+/// layer 1, layer 5, or layer 14 (with or without seam allowance) and regardless of whether
+/// `prepare_with_rules` or `prepare` was used.
+#[test]
+fn imported_cad_curved_outline_grades_within_tolerance_of_cad_arc_length_reference() {
+    let cases = [
+        ("layer14_with_allowance_with_rules", 14u32, true, true),
+        ("layer1_no_allowance_with_rules", 1u32, false, true),
+        ("layer5_with_allowance_with_rules", 5u32, true, true),
+        ("layer5_no_allowance_with_rules", 5u32, false, true),
+        (
+            "layer1_cut_only_with_allowance_with_rules",
+            1u32,
+            true,
+            true,
+        ),
+        (
+            "layer1_no_allowance_prepare_without_rules",
+            1u32,
+            false,
+            false,
+        ),
+    ];
+
+    let mut failures = vec![];
+
+    for (label, rule_layer, with_sew_allowance, pass_rules_to_prepare) in cases {
+        let SyntheticCadFixture {
+            dxf: dxf_text,
+            rul: rul_text,
+            sew_m,
+            specs,
+        } = synthetic_cad_curved_grading_fixture(rule_layer, with_sew_allowance);
+        let file = dxf_aama::read(&dxf_text, ReadOptions::default()).unwrap();
+        let table = rul::read(&rul_text).unwrap();
+
+        let mut target = tshirt(&TshirtMeasurements::default(), 0).unwrap();
+        target.panels.clear();
+        target.seams.clear();
+        let fabric = target.fabrics[0].id.clone();
+
+        let edit = if pass_rules_to_prepare {
+            dxf_aama::template::prepare_with_rules(
+                &target,
+                &file,
+                &[0],
+                &fabric,
+                Default::default(),
+                glam::DVec3::ZERO,
+                Some(&table),
+            )
+            .unwrap()
+        } else {
+            dxf_aama::template::prepare(
+                &target,
+                &file,
+                &[0],
+                &fabric,
+                Default::default(),
+                glam::DVec3::ZERO,
+            )
+            .unwrap()
+        };
+        let mut imported = edit.template;
+        let ids: Vec<String> = imported.panels.iter().map(|p| p.id.clone()).collect();
+        dxf::attach(&mut imported, &file, &[0], &ids, &table).unwrap();
+
+        for (size_idx, size_name) in ["Size1", "Size2", "Size3"].iter().enumerate() {
+            let sid = size_id(&imported, size_name);
+            let graded_poly = apply::panel_in_size(&imported, &ids[0], &sid)
+                .unwrap()
+                .unwrap()
+                .polygon;
+            let fc_ring = dense_outline(&graded_poly);
+            let cad_ring = cad_reference_contour_material(&sew_m, &specs, size_idx);
+
+            let worst_gap = gap(&cad_ring, &fc_ring).max(gap(&fc_ring, &cad_ring));
+            let cad_perim = closed_perimeter(&cad_ring);
+            let fc_perim = closed_perimeter(&fc_ring);
+            let perim_err = (fc_perim - cad_perim).abs();
+
+            eprintln!(
+                "[{label}] {size_name}: worst_gap={:.4} mm, cad_perim={:.2} mm, fc_perim={:.2} mm, dPerim={:+.4} mm (edges={})",
+                worst_gap / MM,
+                cad_perim / MM,
+                fc_perim / MM,
+                (fc_perim - cad_perim) / MM,
+                graded_poly.points.len()
+            );
+
+            if worst_gap > 0.25 * MM {
+                failures.push(format!(
+                    "[{label}] {size_name}: worst point gap {:.4} mm exceeds 0.25 mm (dPerim={:+.4} mm)",
+                    worst_gap / MM,
+                    (fc_perim - cad_perim) / MM
+                ));
+            }
+            if perim_err > 0.20 * MM {
+                failures.push(format!(
+                    "[{label}] {size_name}: perimeter error {:.4} mm exceeds 0.20 mm (cad={:.2} mm, fc={:.2} mm)",
+                    perim_err / MM,
+                    cad_perim / MM,
+                    fc_perim / MM
+                ));
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "CAD curved grading mismatches:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// Adaptive curve-grading refinement in `grading::dxf::attach` must also preserve notches on
+/// the graded curve (keepouts) and keep every graded size valid and within tolerance when a
+/// slit notch sits right on the curved contour.
+#[test]
+fn graded_cad_curve_with_notch_preserves_notch_and_accuracy() {
+    let SyntheticCadFixture {
+        dxf: mut dxf_text,
+        rul: rul_text,
+        sew_m,
+        specs,
+    } = synthetic_cad_curved_grading_fixture(5, false);
+    // Add a 5 mm slit notch POINT on layer 4 right on interior curve sample 48 (middle of curve).
+    let notch_pt = sew_m[2 + 48];
+    let notch_entity = format!(
+        "0\nPOINT\n8\n4\n10\n{:.4}\n20\n{:.4}\n30\n5.00\n50\n270.0\n",
+        notch_pt.x / MM,
+        notch_pt.y / MM
+    );
+    dxf_text = dxf_text.replacen("0\nENDBLK\n", &format!("{notch_entity}0\nENDBLK\n"), 1);
+
+    let file = dxf_aama::read(&dxf_text, ReadOptions::default()).unwrap();
+    let table = rul::read(&rul_text).unwrap();
+    assert_eq!(file.pieces[0].notches.len(), 1);
+
+    let mut target = tshirt(&TshirtMeasurements::default(), 0).unwrap();
+    target.panels.clear();
+    target.seams.clear();
+    let fabric = target.fabrics[0].id.clone();
+
+    // Test both `prepare` (without rules, triggering adaptive de Casteljau splits in `attach`)
+    // and `prepare_with_rules(..., Some(&table))`.
+    for (label, with_rules) in [
+        ("prepare_without_rules", false),
+        ("prepare_with_rules", true),
+    ] {
+        let edit = if with_rules {
+            dxf_aama::template::prepare_with_rules(
+                &target,
+                &file,
+                &[0],
+                &fabric,
+                Default::default(),
+                glam::DVec3::ZERO,
+                Some(&table),
+            )
+            .unwrap()
+        } else {
+            dxf_aama::template::prepare(
+                &target,
+                &file,
+                &[0],
+                &fabric,
+                Default::default(),
+                glam::DVec3::ZERO,
+            )
+            .unwrap()
+        };
+        let mut imported = edit.template;
+        let ids: Vec<String> = imported.panels.iter().map(|p| p.id.clone()).collect();
+        dxf::attach(&mut imported, &file, &[0], &ids, &table).unwrap();
+
+        let base_poly = polygon(&imported, &ids[0]);
+        let all_notches: Vec<(&String, &Notch)> = base_poly
+            .notches
+            .iter()
+            .flat_map(|(e, l)| l.iter().map(move |n| (e, n)))
+            .collect();
+        assert_eq!(
+            all_notches.len(),
+            1,
+            "[{label}] notch was lost after attach"
+        );
+        // Check exact base notch position (within 0.5 mm of file coordinate).
+        let (lo, hi) = sew_m.iter().fold(
+            (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)),
+            |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+        );
+        let expected_notch = DVec2::new(notch_pt.x - lo.x, hi.y - notch_pt.y);
+        let (edge, mark) = all_notches[0];
+        let boundary = base_poly.closed_boundary(edge).unwrap();
+        let placed = curves::arclength_point(&boundary, mark.at);
+        let notch_err = placed.distance(expected_notch);
+        assert!(
+            notch_err <= 0.5 * MM,
+            "[{label}] notch moved {:.3} mm in base size (limit 0.5 mm)",
+            notch_err / MM
+        );
+
+        let group_id = imported.grading.as_ref().unwrap().groups[0].id.clone();
+        for (size_idx, size_name) in ["Size1", "Size2", "Size3"].iter().enumerate() {
+            let sid = size_id(&imported, size_name);
+            let graded = apply::panel_in_size(&imported, &ids[0], &sid)
+                .unwrap()
+                .unwrap();
+            assert!(
+                graded.problem.is_none(),
+                "[{label}] {size_name}: graded panel problem: {:?}",
+                graded.problem
+            );
+            // Template compiles cleanly in every graded size (including notch validation).
+            let sized = template_in_size(&imported, &group_id, &sid).unwrap();
+            sized.compile().unwrap();
+
+            let fc_ring = dense_outline(&graded.polygon);
+            let cad_ring = cad_reference_contour_material(&sew_m, &specs, size_idx);
+            let worst_gap = gap(&cad_ring, &fc_ring).max(gap(&fc_ring, &cad_ring));
+            let perim_err = (closed_perimeter(&fc_ring) - closed_perimeter(&cad_ring)).abs();
+            assert!(
+                worst_gap <= 0.25 * MM,
+                "[{label}] {size_name}: worst gap {:.4} mm > 0.25 mm",
+                worst_gap / MM
+            );
+            assert!(
+                perim_err <= 0.20 * MM,
+                "[{label}] {size_name}: perimeter error {:.4} mm > 0.20 mm",
+                perim_err / MM
+            );
+        }
+    }
+}
