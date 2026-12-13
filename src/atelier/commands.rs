@@ -1479,7 +1479,7 @@ pub const REGISTRY: &[CommandDescriptor] = &[
     entry!(
         AddZipper,
         "trims.zipper",
-        "Zipper along the selected segment",
+        "Decorative zipper along one selected edge",
         Pattern,
         None,
         TemplateHistory,

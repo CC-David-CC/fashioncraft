@@ -391,7 +391,7 @@ const TOOLS_2D: &[Slot] = &[
             Run(C::AddButtonhole, Icon::Buttonhole, "Buttonhole"),
             Act(C::FastenButtons, Icon::Fasten, "Fasten buttons"),
             Sep,
-            Run(C::AddZipper, Icon::Zipper, "Zipper"),
+            Run(C::AddZipper, Icon::Zipper, "Decorative zipper"),
         ],
     }),
     Slot::Group(Group {
@@ -684,7 +684,9 @@ pub(super) fn command_tooltip_help(id: CommandId) -> Option<&'static str> {
         C::AddButton => "Click on a piece in 2D to place buttons",
         C::AddButtonhole => "Click on a piece in 2D to place buttonholes",
         C::FastenButtons => "Connect buttons to matching buttonholes for simulation",
-        C::AddZipper => "Attach a zipper trim along sewn boundaries",
+        C::AddZipper => {
+            "Add a decorative zipper along one selected edge. For a working zipper, sew the two edges, select the seam, and enable Zipper in its properties."
+        }
         C::ToolMeasure => "Click two points on the 2D board · Esc: clear",
         _ => return None,
     })
@@ -1284,6 +1286,48 @@ mod tests {
                     "missing Chinese tooltip for {id:?}: {help}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn zipper_trim_button_and_tooltip_clarify_decorative_vs_seam_zipper() {
+        let mut label = None;
+        for slot in TOOLS_2D {
+            let Slot::Group(group) = slot else { continue };
+            if group.id == "trims" {
+                for entry in group.entries {
+                    if let Run(C::AddZipper, _, text) | Act(C::AddZipper, _, text) = *entry {
+                        label = Some(text);
+                    }
+                }
+            }
+        }
+        let label = label.expect("Trims group must contain AddZipper");
+        assert_eq!(
+            label, "Decorative zipper",
+            "Trims zipper button must clearly identify itself as a decorative zipper"
+        );
+        let help = command_tooltip_help(C::AddZipper).expect("AddZipper must have a tooltip");
+        let lower = help.to_ascii_lowercase();
+        assert!(
+            lower.contains("decorative") && lower.contains("edge"),
+            "tooltip must state it adds a decorative single-edge zipper: {help}"
+        );
+        assert!(
+            lower.contains("sew") && lower.contains("seam") && help.contains("Zipper"),
+            "tooltip must explain how to add a working seam zipper: {help}"
+        );
+        for text in [label, help] {
+            assert_ne!(
+                i18n::tr(i18n::Language::Spanish, text),
+                text,
+                "missing Spanish translation for: {text}"
+            );
+            assert_ne!(
+                i18n::tr(i18n::Language::Chinese, text),
+                text,
+                "missing Chinese translation for: {text}"
+            );
         }
     }
 }

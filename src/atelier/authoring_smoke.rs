@@ -1416,11 +1416,17 @@ impl Atelier {
                 }
             }
         } else if probe.tick >= 9 && probe.phase < probe.action_count() {
+            let active_fabric = self
+                .project
+                .template
+                .panels
+                .first()
+                .map_or(probe.fabric.as_str(), |p| p.fabric.as_str());
             let current = self
                 .project
                 .template
                 .fabric_appearance
-                .get(&probe.fabric)
+                .get(active_fabric)
                 .cloned();
             let (x, v, time, generation) = probe.baseline.as_ref().unwrap();
             let live = probe.running && probe.phase >= 14;
