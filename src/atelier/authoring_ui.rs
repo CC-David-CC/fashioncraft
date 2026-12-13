@@ -226,23 +226,24 @@ impl AuthoringUi {
         self.selection.seam_card = None;
     }
 
-    pub(super) fn focus_point_drag(&mut self, panel: String, k: usize) {
-        self.anchor = Some((panel, k));
+    pub(super) fn focus_edit_drag(&mut self) {
         self.edge = None;
         self.selection.seam = None;
         self.selection.seam_card = None;
         self.selection.board_menu = None;
     }
 
+    pub(super) fn focus_point_drag(&mut self, panel: String, k: usize) {
+        self.anchor = Some((panel, k));
+        self.focus_edit_drag();
+    }
+
     pub(super) fn focus_body_drag(&mut self) {
-        self.edge = None;
         self.anchor = None;
         self.board.selection.clear();
         self.board.selection_panel = None;
         self.board.point_groups.clear();
-        self.selection.seam = None;
-        self.selection.seam_card = None;
-        self.selection.board_menu = None;
+        self.focus_edit_drag();
     }
 
     pub(super) fn select_seam_in(
@@ -250,11 +251,13 @@ impl AuthoringUi {
         template: &fashioncraft::garment::GarmentTemplate,
         seam_id: String,
     ) {
-        let edge = template
-            .seams
-            .iter()
-            .find(|s| s.id == seam_id)
-            .map(|s| s.a.clone());
+        let current = self.selected.as_deref();
+        let edge = template.seams.iter().find(|s| s.id == seam_id).map(|s| {
+            current
+                .and_then(|panel| s.references().find(|r| r.panel == panel))
+                .unwrap_or(&s.a)
+                .clone()
+        });
         self.selection.panels.clear();
         if let Some(ref e) = edge {
             self.selected = Some(e.panel.clone());

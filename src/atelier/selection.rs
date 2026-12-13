@@ -2861,4 +2861,79 @@ mod tests {
             "refused context menu delete must write the reason to status instead of closing silently"
         );
     }
+
+    #[test]
+    fn select_seam_in_preserves_selected_side_b_and_falls_back_to_side_a() {
+        let (mut template, panel_a, panel_b, seam_id) = two_sewn_rectangles();
+        // Add a third unrelated piece panel_c.
+        let fabric = template.fabrics[0].id.clone();
+        template = fashioncraft::authoring::apply(
+            &template,
+            Command::Polygon {
+                points: vec![
+                    DVec2::new(1.4, 0.0),
+                    DVec2::new(1.8, 0.0),
+                    DVec2::new(1.8, 0.5),
+                    DVec2::new(1.4, 0.5),
+                ],
+                tangents: vec![],
+                meshing: fashioncraft::garment::meshing::MeshingSettings {
+                    target_edge_m: 0.05,
+                    ..Default::default()
+                },
+                fabric,
+                replace: false,
+            },
+        )
+        .unwrap()
+        .template;
+        let panel_c = template.panels[2].id.clone();
+        let side_a_edge = template.seams[0].a.edge.clone();
+        let side_b_edge = template.seams[0].b.edge.clone();
+
+        // 1. Side B selected: keep panel_b selected and point edge to side B.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_b.clone()),
+            ..Default::default()
+        };
+        authoring.select_seam_in(&template, seam_id.clone());
+        assert_eq!(
+            authoring.selected.as_deref(),
+            Some(panel_b.as_str()),
+            "select_seam_in must keep side B selected when side B is already selected"
+        );
+        let edge_b = authoring.edge.as_ref().expect("edge must be set");
+        assert_eq!(edge_b.panel, panel_b);
+        assert_eq!(edge_b.edge, side_b_edge);
+        let res = resolve_delete_for(&template, &authoring, true, true, i18n::Language::English);
+        assert!(matches!(
+            &res,
+            DeleteResolution::Command(cmd) if matches!(cmd.as_ref(), Command::RemoveSeam { seam } if seam == &seam_id)
+        ));
+
+        // 2. Side A selected: keep panel_a selected and point edge to side A.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_a.clone()),
+            ..Default::default()
+        };
+        authoring.select_seam_in(&template, seam_id.clone());
+        assert_eq!(authoring.selected.as_deref(), Some(panel_a.as_str()));
+        let edge_a = authoring.edge.as_ref().expect("edge must be set");
+        assert_eq!(edge_a.panel, panel_a);
+        assert_eq!(edge_a.edge, side_a_edge);
+
+        // 3. Unrelated panel_c selected: fall back to side A.
+        let mut authoring = AuthoringUi {
+            tool: Tool::Edit,
+            selected: Some(panel_c),
+            ..Default::default()
+        };
+        authoring.select_seam_in(&template, seam_id);
+        assert_eq!(authoring.selected.as_deref(), Some(panel_a.as_str()));
+        let edge_fallback = authoring.edge.as_ref().expect("edge must be set");
+        assert_eq!(edge_fallback.panel, panel_a);
+        assert_eq!(edge_fallback.edge, side_a_edge);
+    }
 }
