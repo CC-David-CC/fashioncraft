@@ -848,3 +848,707 @@ fn sample_files_are_current_and_reopen() {
         assert_eq!(file.pieces.len(), 3);
     }
 }
+
+/// Build a minimal metric AAMA DXF with one piece block containing `entities`.
+fn handmade_metric_block(block: &str, name: &str, entities: &str) -> String {
+    format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n\
+         0\nBLOCK\n8\n0\n2\n{block}\n70\n0\n10\n0\n20\n0\n30\n0\n3\n{block}\n\
+         {entities}\
+         0\nTEXT\n8\n1\n10\n10\n20\n10\n30\n0\n40\n5\n1\nPiece Name: {name}\n\
+         0\nTEXT\n8\n1\n10\n10\n20\n20\n30\n0\n40\n5\n1\nQuantity: 1,0\n\
+         0\nENDBLK\n8\n0\n\
+         0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-10\n30\n0\n40\n5\n1\nUnits: METRIC\n\
+         0\nINSERT\n8\n1\n2\n{block}\n10\n0\n20\n0\n30\n0\n\
+         0\nENDSEC\n0\nEOF\n"
+    )
+}
+
+fn dxf_polyline(layer: u32, points: &[(f64, f64)], closed: bool) -> String {
+    let mut out = format!(
+        "0\nPOLYLINE\n8\n{layer}\n66\n1\n10\n0\n20\n0\n30\n0\n70\n{}\n",
+        usize::from(closed)
+    );
+    for (x, y) in points {
+        out.push_str(&format!(
+            "0\nVERTEX\n8\n{layer}\n10\n{x:.6}\n20\n{y:.6}\n30\n0\n"
+        ));
+    }
+    out.push_str(&format!("0\nSEQEND\n8\n{layer}\n"));
+    out
+}
+
+fn dxf_point(layer: u32, x: f64, y: f64) -> String {
+    format!("0\nPOINT\n8\n{layer}\n10\n{x:.4}\n20\n{y:.4}\n30\n0\n")
+}
+
+/// An internal line ending right on the outline or a cutout rim is pulled inward along the
+/// line (1 mm, or 10% for lines under 10 mm), noted on the piece, and `prepare` succeeds.
+#[test]
+fn internal_line_ending_on_outline_is_shortened_and_prepares() {
+    let mut entities = String::new();
+    // 200 x 300 mm rectangle.
+    entities.push_str(&dxf_polyline(
+        1,
+        &[(0., 0.), (200., 0.), (200., 300.), (0., 300.)],
+        true,
+    ));
+    // Cutout 40 x 40 mm inside the rectangle.
+    entities.push_str(&dxf_polyline(
+        11,
+        &[(130., 50.), (170., 50.), (170., 90.), (130., 90.)],
+        true,
+    ));
+    // Internal line 1: 100 mm dart leg starting right on the top outline edge.
+    entities.push_str(&dxf_polyline(8, &[(100., 300.), (100., 200.)], false));
+    // Internal line 2: short 6 mm tick starting right on the bottom outline edge (< 10 mm -> 10%).
+    entities.push_str(&dxf_polyline(8, &[(50., 0.), (50., 6.)], false));
+    // Internal line 3: 50 mm line starting right on the cutout rim.
+    entities.push_str(&dxf_polyline(8, &[(150., 90.), (150., 140.)], false));
+    // Grain line.
+    entities.push_str("0\nLINE\n8\n7\n10\n100\n20\n50\n30\n0\n11\n100\n21\n250\n31\n0\n");
+
+    let text = handmade_metric_block("FRONT_DART", "FrontDart", &entities);
+    let file = read(&text, ReadOptions::default()).unwrap();
+    let converted = template::convert(&file.pieces[0]).unwrap();
+    assert_eq!(
+        converted.polygon.lines.len(),
+        3,
+        "all three lines kept after pulling ends inward: {:?}",
+        converted.notes
+    );
+    let lengths_mm: Vec<f64> = converted
+        .polygon
+        .lines
+        .iter()
+        .map(|l| polyline_length(&l.samples().unwrap()) * 1000.)
+        .collect();
+    assert!(
+        (lengths_mm[0] - 99.0).abs() < 0.02,
+        "100 mm line should be 1 mm shorter, got {:.4} mm",
+        lengths_mm[0]
+    );
+    assert!(
+        (lengths_mm[1] - 5.4).abs() < 0.02,
+        "6 mm line should be 10% (0.6 mm) shorter, got {:.4} mm",
+        lengths_mm[1]
+    );
+    assert!(
+        (lengths_mm[2] - 49.0).abs() < 0.02,
+        "50 mm line on cutout rim should be 1 mm shorter, got {:.4} mm",
+        lengths_mm[2]
+    );
+    for idx in 1..=3 {
+        let tag = format!("Internal line {idx}");
+        assert!(
+            converted
+                .notes
+                .iter()
+                .any(|n| n.contains(&tag) && n.contains("shortened")),
+            "expected shortening note for {tag}, got {:?}",
+            converted.notes
+        );
+    }
+
+    let t = sample();
+    let edit = template::prepare(
+        &t,
+        &file,
+        &[0],
+        &t.fabrics[0].id,
+        MeshingSettings {
+            target_edge_m: 0.025,
+            ..Default::default()
+        },
+        DVec3::new(3., 1.5, 0.),
+    );
+    assert!(edit.is_ok(), "prepare failed: {:?}", edit.err());
+}
+
+/// Crossing and self-intersecting internal lines are left out with a note naming each line,
+/// and `prepare` succeeds on the remaining geometry.
+#[test]
+fn crossing_internal_lines_drop_the_crossing_one_with_note_and_prepare() {
+    let mut entities = String::new();
+    entities.push_str(&dxf_polyline(
+        1,
+        &[(0., 0.), (200., 0.), (200., 300.), (0., 300.)],
+        true,
+    ));
+    // Line 1: valid horizontal line.
+    entities.push_str(&dxf_polyline(8, &[(40., 150.), (160., 150.)], false));
+    // Line 2: vertical line crossing Line 1 at (100, 150).
+    entities.push_str(&dxf_polyline(8, &[(100., 100.), (100., 200.)], false));
+    // Line 3: self-intersecting bowtie polyline.
+    entities.push_str(&dxf_polyline(
+        8,
+        &[(20., 20.), (60., 60.), (60., 20.), (20., 60.)],
+        false,
+    ));
+    entities.push_str("0\nLINE\n8\n7\n10\n100\n20\n50\n30\n0\n11\n100\n21\n250\n31\n0\n");
+
+    let text = handmade_metric_block("CROSS_PIECE", "CrossPiece", &entities);
+    let file = read(&text, ReadOptions::default()).unwrap();
+    let converted = template::convert(&file.pieces[0]).unwrap();
+    assert_eq!(
+        converted.polygon.lines.len(),
+        1,
+        "only the first non-crossing line stays: {:?}",
+        converted.notes
+    );
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("Internal line 2")),
+        "missing note naming Internal line 2: {:?}",
+        converted.notes
+    );
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("Internal line 3")),
+        "missing note naming Internal line 3: {:?}",
+        converted.notes
+    );
+
+    let t = sample();
+    let edit = template::prepare(
+        &t,
+        &file,
+        &[0],
+        &t.fabrics[0].id,
+        MeshingSettings {
+            target_edge_m: 0.025,
+            ..Default::default()
+        },
+        DVec3::new(3., 1.5, 0.),
+    );
+    assert!(edit.is_ok(), "prepare failed: {:?}", edit.err());
+}
+
+/// A piece with a self-intersecting outline is rejected in review (`convert`), and `prepare`
+/// names the piece in its error.
+#[test]
+fn self_intersecting_outline_is_rejected_by_convert_and_prepare_names_piece() {
+    let mut entities = String::new();
+    // Asymmetric figure-8 outline with positive net area that crosses itself.
+    entities.push_str(&dxf_polyline(
+        1,
+        &[
+            (0., 0.),
+            (200., 0.),
+            (200., 220.),
+            (40., 260.),
+            (160., 260.),
+            (0., 220.),
+        ],
+        true,
+    ));
+    entities.push_str("0\nLINE\n8\n7\n10\n100\n20\n20\n30\n0\n11\n100\n21\n180\n31\n0\n");
+
+    let text = handmade_metric_block("BOWTIE", "BowtiePiece", &entities);
+    let file = read(&text, ReadOptions::default()).unwrap();
+    let err = template::convert(&file.pieces[0])
+        .expect_err("self-intersecting outline must be rejected by convert");
+    assert!(
+        err.to_lowercase().contains("self-intersect") || err.to_lowercase().contains("intersect"),
+        "expected self-intersection reason, got: {err}"
+    );
+    let t = sample();
+    let Err(prep_err) = template::prepare(
+        &t,
+        &file,
+        &[0],
+        &t.fabrics[0].id,
+        MeshingSettings::default(),
+        DVec3::ZERO,
+    ) else {
+        panic!("prepare must fail on self-intersecting outline");
+    };
+    assert!(
+        prep_err.contains("BowtiePiece"),
+        "prepare error must name the piece, got: {prep_err}"
+    );
+}
+
+/// Handmade 300 x 200 mm piece whose top edge is a 100-sample S-curve between two turn points.
+fn s_curve_samples_mm() -> Vec<(f64, f64)> {
+    (0..100)
+        .map(|k| {
+            let t = k as f64 / 99.0;
+            let x = 300.0 * (1.0 - t);
+            let y = 200.0 + 25.0 * (std::f64::consts::TAU * t).sin();
+            (x, y)
+        })
+        .collect()
+}
+
+fn s_curve_piece_dxf(extra_entities: &str) -> String {
+    let curve = s_curve_samples_mm();
+    // Counter-clockwise in DXF (+Y up): (0,0) -> (300,0) -> curve from (300,200) to (0,200) -> back to (0,0).
+    let mut ring = vec![(0., 0.), (300., 0.)];
+    ring.extend_from_slice(&curve);
+    let mut entities = dxf_polyline(1, &ring, true);
+    // Turn points only at the 4 corners.
+    for (x, y) in [(0., 0.), (300., 0.), (300., 200.), (0., 200.)] {
+        entities.push_str(&dxf_point(2, x, y));
+    }
+    // Curve points on the interior samples of the S-curve.
+    for &(x, y) in &curve[1..curve.len() - 1] {
+        entities.push_str(&dxf_point(3, x, y));
+    }
+    entities.push_str("0\nLINE\n8\n7\n10\n150\n20\n40\n30\n0\n11\n150\n21\n160\n31\n0\n");
+    entities.push_str(extra_entities);
+    handmade_metric_block("SCURVE", "SCurvePiece", &entities)
+}
+
+/// A 100-sample S-curve between two turn points fits into at most 8 piecewise cubics,
+/// keeping sample distance <= 0.1 mm, perimeter within 0.02 mm per edge, and exact turn points.
+#[test]
+fn long_s_curve_between_two_turn_points_fits_piecewise_cubics() {
+    let text = s_curve_piece_dxf("");
+    let file = read(&text, ReadOptions::default()).unwrap();
+    let converted = template::convert(&file.pieces[0]).unwrap();
+    let poly = &converted.polygon;
+
+    // 3 straight sides + S-curve boundaries.
+    let curve_edges = poly.points.len().saturating_sub(3);
+    assert!(
+        curve_edges <= 8,
+        "S-curve should fit in at most 8 boundaries, got {curve_edges} (total {})",
+        poly.points.len()
+    );
+
+    // Map the 100 S-curve DXF samples into the piece's material frame.
+    let sew = &file.pieces[0].cut.points;
+    let lo = sew
+        .iter()
+        .fold(DVec2::splat(f64::INFINITY), |m, p| m.min(*p));
+    let hi = sew
+        .iter()
+        .fold(DVec2::splat(f64::NEG_INFINITY), |m, p| m.max(*p));
+    let to_mat = |x_mm: f64, y_mm: f64| DVec2::new(x_mm * 0.001 - lo.x, hi.y - y_mm * 0.001);
+
+    let curve_mat: Vec<DVec2> = s_curve_samples_mm()
+        .into_iter()
+        .map(|(x, y)| to_mat(x, y))
+        .collect();
+    // Both turn points are exact.
+    for &tp in &[curve_mat[0], *curve_mat.last().unwrap()] {
+        let min_d = poly
+            .points
+            .iter()
+            .map(|p| p.distance(tp))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            min_d < 1e-9,
+            "turn point {tp:?} not preserved exactly (nearest {min_d} m)"
+        );
+    }
+
+    // Distance from each of the 100 samples to the actual fitted Bézier curves <= 0.1 mm
+    // (evaluated at 1 µm flatness so coarse 0.25 mm meshing flatness does not mask curve fit).
+    let mut dense_outline = vec![];
+    for i in 0..poly.points.len() {
+        let a = poly.points[i];
+        let b = poly.points[(i + 1) % poly.points.len()];
+        if let Some(&[c1, c2]) = poly.curves.get(&poly.edges[i]) {
+            let pts = fashioncraft::garment::curves::flatten([a, c1, c2, b], 1e-6).unwrap();
+            dense_outline.extend_from_slice(&pts[..pts.len() - 1]);
+        } else {
+            dense_outline.push(a);
+        }
+    }
+    let seg_dist = |p: DVec2, a: DVec2, b: DVec2| {
+        let d = b - a;
+        let t = ((p - a).dot(d) / d.length_squared().max(1e-300)).clamp(0., 1.);
+        p.distance(a + d * t)
+    };
+    let max_sample_dist = curve_mat
+        .iter()
+        .map(|&s| {
+            (0..dense_outline.len())
+                .map(|i| {
+                    seg_dist(
+                        s,
+                        dense_outline[i],
+                        dense_outline[(i + 1) % dense_outline.len()],
+                    )
+                })
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(0.0_f64, f64::max);
+    assert!(
+        max_sample_dist <= 0.0001,
+        "max sample-to-curve distance {:.4} mm exceeds 0.1 mm",
+        max_sample_dist * 1000.
+    );
+
+    // Perimeter of the reconstructed polygon vs original samples: difference <= 0.02 mm per S-curve edge.
+    let orig_perimeter = {
+        let mut ring_mat = vec![to_mat(0., 0.), to_mat(300., 0.)];
+        ring_mat.extend_from_slice(&curve_mat);
+        let n = ring_mat.len();
+        (0..n)
+            .map(|i| ring_mat[i].distance(ring_mat[(i + 1) % n]))
+            .sum::<f64>()
+    };
+    let fitted_perimeter: f64 = (0..poly.points.len())
+        .map(|i| polyline_length(&poly.edge_points(i).unwrap()))
+        .sum();
+    let perim_diff = (fitted_perimeter - orig_perimeter).abs();
+    assert!(
+        perim_diff <= 0.00002 * curve_edges as f64,
+        "perimeter diff {:.4} mm exceeds {:.4} mm (0.02 mm x {curve_edges} edges)",
+        perim_diff * 1000.,
+        0.02 * curve_edges as f64
+    );
+
+    let t = sample();
+    template::prepare(
+        &t,
+        &file,
+        &[0],
+        &t.fabrics[0].id,
+        MeshingSettings {
+            target_edge_m: 0.025,
+            ..Default::default()
+        },
+        DVec3::new(3., 1.5, 0.),
+    )
+    .unwrap();
+}
+
+/// A notch POINT on layer 4 in the middle of a long S-curve is preserved within 0.5 mm of its
+/// file position instead of being dropped at a straight-segment endpoint.
+#[test]
+fn notch_point_in_middle_of_long_curve_is_preserved() {
+    let curve = s_curve_samples_mm();
+    // Place a slit notch POINT right at sample 50 (middle of the 100-sample S-curve).
+    let (nx, ny) = curve[50];
+    let notch = format!("0\nPOINT\n8\n4\n10\n{nx:.4}\n20\n{ny:.4}\n30\n5.00\n50\n270.0\n");
+    let text = s_curve_piece_dxf(&notch);
+    let file = read(&text, ReadOptions::default()).unwrap();
+    assert_eq!(file.pieces[0].notches.len(), 1);
+    let converted = template::convert(&file.pieces[0]).unwrap();
+    let poly = &converted.polygon;
+
+    let all_notches: Vec<(&String, &Notch)> = poly
+        .notches
+        .iter()
+        .flat_map(|(e, list)| list.iter().map(move |n| (e, n)))
+        .collect();
+    assert_eq!(
+        all_notches.len(),
+        1,
+        "notch on long curve was lost; notes: {:?}",
+        converted.notes
+    );
+    // Verify position on the outline matches the file's notch position within 0.5 mm.
+    let sew = &file.pieces[0].cut.points;
+    let lo = sew
+        .iter()
+        .fold(DVec2::splat(f64::INFINITY), |m, p| m.min(*p));
+    let hi = sew
+        .iter()
+        .fold(DVec2::splat(f64::NEG_INFINITY), |m, p| m.max(*p));
+    let expected = DVec2::new(nx * 0.001 - lo.x, hi.y - ny * 0.001);
+    let (edge, mark) = all_notches[0];
+    let boundary = poly.closed_boundary(edge).unwrap();
+    let placed = fashioncraft::garment::curves::arclength_point(&boundary, mark.at);
+    let dist_mm = placed.distance(expected) * 1000.;
+    assert!(
+        dist_mm <= 0.5,
+        "notch shifted by {dist_mm:.3} mm (limit 0.5 mm)"
+    );
+
+    // Also verify that a notch truly sitting at a turn-point corner reports the real reason
+    // from `validate_notch`, not the hardcoded "too close to a boundary's end" when at=0/1.
+    let corner_notch = "0\nPOINT\n8\n4\n10\n0.00\n20\n0.00\n30\n5.00\n50\n45.0\n";
+    let text_corner = s_curve_piece_dxf(corner_notch);
+    let file_corner = read(&text_corner, ReadOptions::default()).unwrap();
+    let converted_corner = template::convert(&file_corner.pieces[0]).unwrap();
+    assert!(
+        converted_corner
+            .notes
+            .iter()
+            .any(|n| n.contains("Notch position must be inside the boundary")),
+        "expected real validate_notch reason in notes, got: {:?}",
+        converted_corner.notes
+    );
+}
+
+/// Two internal lines that approach closer than 0.001 mm without intersecting (a T-junction
+/// gap of 0.0004 mm) would fail Delaunay refinement in `prepare`; `convert` must leave one
+/// out with a note naming it so `prepare` succeeds with default meshing.
+#[test]
+fn nearly_touching_internal_lines_are_filtered_in_convert_so_prepare_succeeds() {
+    let mut entities = String::new();
+    entities.push_str(&dxf_polyline(
+        1,
+        &[(0., 0.), (200., 0.), (200., 300.), (0., 300.)],
+        true,
+    ));
+    // Line 1: horizontal internal line at y = 150 mm.
+    entities.push_str(&dxf_polyline(8, &[(40., 150.), (160., 150.)], false));
+    // Line 2: nearly-touching dart-like leg approaching Line 1 at an acute angle (~12 deg)
+    // to within 0.0004 mm (0.4 µm) without touching.
+    entities.push_str(&dxf_polyline(8, &[(100., 150.0004), (180., 167.)], false));
+    // Line 3: T-approaching line stopping 0.00005 mm (50 nm) short of Line 1.
+    entities.push_str(&dxf_polyline(8, &[(70., 149.99995), (70., 60.)], false));
+    entities.push_str("0\nLINE\n8\n7\n10\n100\n20\n40\n30\n0\n11\n100\n21\n260\n31\n0\n");
+
+    let text = handmade_metric_block("NEAR_TOUCH", "NearTouchPiece", &entities);
+    let file = read(&text, ReadOptions::default()).unwrap();
+    let converted = template::convert(&file.pieces[0]).unwrap();
+
+    let t = sample();
+    let edit = template::prepare(
+        &t,
+        &file,
+        &[0],
+        &t.fabrics[0].id,
+        MeshingSettings::default(),
+        DVec3::new(3., 1.5, 0.),
+    );
+    assert!(
+        edit.is_ok(),
+        "prepare with default meshing failed on approved piece: {:?}",
+        edit.err()
+    );
+    assert_eq!(
+        converted.polygon.lines.len(),
+        1,
+        "near-touching internal lines must be filtered out in convert; notes: {:?}",
+        converted.notes
+    );
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("Internal line 2") && n.contains("too close")),
+        "missing note naming Internal line 2 with real reason: {:?}",
+        converted.notes
+    );
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("Internal line 3") && n.contains("too close")),
+        "missing note naming Internal line 3 with real reason: {:?}",
+        converted.notes
+    );
+}
+
+/// A long 100-sample S-curve between two turn points where a CAD wrote a `# n` grade-rule
+/// text on EVERY outline vertex must NOT be split into straight segments when no `.rul`
+/// rule table is provided: it keeps the piecewise cubic fit (<= 8 curve edges, <= 0.1 mm
+/// sample error) and notes how many non-moving outline grade-rule points were ignored.
+#[test]
+fn dense_grade_rules_without_rul_keep_piecewise_cubic_curve() {
+    let curve = s_curve_samples_mm();
+    let mut ring = vec![(0., 0.), (300., 0.)];
+    ring.extend_from_slice(&curve);
+    let mut extra = String::new();
+    for (idx, &(x, y)) in ring.iter().enumerate() {
+        extra.push_str(&format!(
+            "0\nTEXT\n8\n1\n10\n{x:.4}\n20\n{y:.4}\n30\n0\n40\n5\n1\n# {}\n",
+            idx + 1
+        ));
+    }
+    let text = s_curve_piece_dxf(&extra);
+    let file = read(&text, ReadOptions::default()).unwrap();
+    assert_eq!(file.pieces[0].grade_points.len(), ring.len());
+
+    let converted = template::convert(&file.pieces[0]).unwrap();
+    let poly = &converted.polygon;
+
+    // 3 straight sides + piecewise-cubic S-curve boundaries (must be <= 8, not 99).
+    let curve_edges = poly.points.len().saturating_sub(3);
+    assert!(
+        curve_edges <= 8,
+        "without .rul, S-curve with #n on every sample must fit in <= 8 boundaries, got {curve_edges} (total {})",
+        poly.points.len()
+    );
+
+    // Distance from each of the 100 samples to the fitted cubic outline <= 0.1 mm.
+    let sew = &file.pieces[0].cut.points;
+    let lo = sew
+        .iter()
+        .fold(DVec2::splat(f64::INFINITY), |m, p| m.min(*p));
+    let hi = sew
+        .iter()
+        .fold(DVec2::splat(f64::NEG_INFINITY), |m, p| m.max(*p));
+    let to_mat = |x_mm: f64, y_mm: f64| DVec2::new(x_mm * 0.001 - lo.x, hi.y - y_mm * 0.001);
+    let curve_mat: Vec<DVec2> = curve.iter().map(|&(x, y)| to_mat(x, y)).collect();
+
+    let mut dense_outline = vec![];
+    for i in 0..poly.points.len() {
+        let a = poly.points[i];
+        let b = poly.points[(i + 1) % poly.points.len()];
+        if let Some(&[c1, c2]) = poly.curves.get(&poly.edges[i]) {
+            let pts = fashioncraft::garment::curves::flatten([a, c1, c2, b], 1e-6).unwrap();
+            dense_outline.extend_from_slice(&pts[..pts.len() - 1]);
+        } else {
+            dense_outline.push(a);
+        }
+    }
+    let seg_dist = |p: DVec2, a: DVec2, b: DVec2| {
+        let d = b - a;
+        let t = ((p - a).dot(d) / d.length_squared().max(1e-300)).clamp(0., 1.);
+        p.distance(a + d * t)
+    };
+    let max_sample_dist = curve_mat
+        .iter()
+        .map(|&s| {
+            (0..dense_outline.len())
+                .map(|i| {
+                    seg_dist(
+                        s,
+                        dense_outline[i],
+                        dense_outline[(i + 1) % dense_outline.len()],
+                    )
+                })
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(0.0_f64, f64::max);
+    assert!(
+        max_sample_dist <= 0.0001,
+        "max sample-to-curve distance {:.4} mm exceeds 0.1 mm",
+        max_sample_dist * 1000.
+    );
+
+    // Must note how many interior outline grade-rule points (98) were ignored.
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("98") && n.to_lowercase().contains("grade")),
+        "expected note reporting 98 ignored grade-rule points, got {:?}",
+        converted.notes
+    );
+
+    let t = sample();
+    template::prepare(
+        &t,
+        &file,
+        &[0],
+        &t.fabrics[0].id,
+        MeshingSettings::default(),
+        DVec3::new(3., 1.5, 0.),
+    )
+    .unwrap();
+}
+
+/// Shared pattern validation (`domain::validate` / `GarmentTemplate::compile`) must stay
+/// compatible with saved non-imported projects that place an internal line 0.05 mm from the
+/// outline without touching or crossing it.
+#[test]
+fn non_imported_pattern_with_internal_line_at_0_05mm_still_compiles() {
+    let mut t = tshirt(&TshirtMeasurements::default(), 0).unwrap();
+    t.panels.truncate(1);
+    t.seams.clear();
+    let poly = PolygonPattern {
+        edges: vec!["bottom".into(), "right".into(), "top".into(), "left".into()],
+        points: vec![
+            DVec2::new(0.0, 0.0),
+            DVec2::new(0.20, 0.0),
+            DVec2::new(0.20, 0.30),
+            DVec2::new(0.0, 0.30),
+        ],
+        subdivisions: 0,
+        meshing: Some(MeshingSettings::default()),
+        curves: BTreeMap::new(),
+        holes: vec![],
+        lines: vec![InternalLine {
+            id: "near_outline_0_05mm".into(),
+            // 0.05 mm inside the y = 0 edge, perpendicular, neither touching nor crossing.
+            points: vec![DVec2::new(0.10, 0.00005), DVec2::new(0.10, 0.15)],
+            tangents: vec![DVec2::ZERO; 2],
+            closed: false,
+            group: None,
+        }],
+        target_lengths: BTreeMap::new(),
+        seam_allowances: BTreeMap::new(),
+        notches: BTreeMap::new(),
+        corner_treatments: Default::default(),
+    };
+    t.panels[0].polygon = Some(poly);
+    let compiled = t.compile();
+    assert!(
+        compiled.is_ok(),
+        "non-imported pattern with internal line 0.05 mm from outline must compile: {:?}",
+        compiled.err()
+    );
+}
+
+/// The DXF importer still enforces the 0.1 mm clearance margin on imported internal lines:
+/// an open line ending 0.05 mm from the outline is shortened inward with a note, a closed
+/// line running 0.05 mm from the outline is left out with a note, and `prepare` succeeds.
+#[test]
+fn dxf_importer_handles_internal_line_at_0_05mm_with_note_and_convert_invariant() {
+    let mut entities = String::new();
+    entities.push_str(&dxf_polyline(
+        1,
+        &[(0., 0.), (200., 0.), (200., 300.), (0., 300.)],
+        true,
+    ));
+    // Line 1: open line whose start sits 0.05 mm from the top outline (shortened by 1 mm).
+    entities.push_str(&dxf_polyline(8, &[(100., 299.95), (100., 150.)], false));
+    // Line 2: closed rectangle passing 0.05 mm from the left outline (left out by 0.1 mm check).
+    entities.push_str(&dxf_polyline(
+        8,
+        &[(0.05, 60.), (40., 60.), (40., 240.), (0.05, 240.)],
+        true,
+    ));
+    // Line 3: clearly interior line (kept unchanged).
+    entities.push_str(&dxf_polyline(8, &[(80., 80.), (160., 80.)], false));
+    entities.push_str("0\nLINE\n8\n7\n10\n100\n20\n40\n30\n0\n11\n100\n21\n260\n31\n0\n");
+
+    let text = handmade_metric_block("CLEARANCE_005", "Clearance005", &entities);
+    let file = read(&text, ReadOptions::default()).unwrap();
+    let converted = template::convert(&file.pieces[0]).unwrap();
+
+    assert_eq!(
+        converted.polygon.lines.len(),
+        2,
+        "expected line 1 (shortened) and line 3 (interior), with line 2 dropped; notes: {:?}",
+        converted.notes
+    );
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("Internal line 1") && n.contains("shortened")),
+        "expected shortening note for Internal line 1: {:?}",
+        converted.notes
+    );
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("Internal line 2") && n.contains("too close")),
+        "expected 0.1 mm clearance drop note for Internal line 2: {:?}",
+        converted.notes
+    );
+
+    let t = sample();
+    let edit = template::prepare(
+        &t,
+        &file,
+        &[0],
+        &t.fabrics[0].id,
+        MeshingSettings::default(),
+        DVec3::new(3., 1.5, 0.),
+    );
+    assert!(
+        edit.is_ok(),
+        "convert invariant violated: prepare failed after Ok convert: {:?}",
+        edit.err()
+    );
+}

@@ -182,12 +182,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut table = table;
             let rul_path = output.with_extension("rul");
             if let Some(table) = &mut table {
-                table.name = grading::rul::size_word(
-                    &output
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_uppercase())
-                        .unwrap_or_default(),
-                );
+                let stem = output
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if !stem.trim().is_empty() {
+                    table.name = grading::rul::table_name(&stem);
+                }
             }
             let bytes = dxf_aama::write(
                 &pieces,
@@ -222,11 +223,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::DxfInspect { file } => {
             let text = dxf_aama::load(&file)?;
             let pattern = dxf_aama::read(&text, Default::default())?;
+            let rule_table = grading::rul::beside(&file).map(|path| {
+                let parsed = fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| grading::rul::read(&t));
+                (path, parsed)
+            });
+            let active_rules = rule_table.as_ref().and_then(|(_, r)| r.as_ref().ok());
             let pieces: Vec<_> = pattern
                 .pieces
                 .iter()
                 .map(|p| {
-                    let converted = dxf_aama::template::convert(p);
+                    let converted = dxf_aama::template::convert_with_rules(p, active_rules);
                     serde_json::json!({
                         "name": p.name,
                         "size": p.size,
@@ -265,8 +273,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "author": pattern.author,
                     "pieces": pieces,
                     "not_imported": issues,
-                    "rule_table": grading::rul::beside(&file).map(|path| {
-                        match fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| grading::rul::read(&t)) {
+                    "rule_table": rule_table.map(|(path, parsed)| {
+                        match parsed {
                             Ok(t) => serde_json::json!({"file": path.display().to_string(),
                                 "name": t.name, "sizes": t.sizes, "sample": t.sample,
                                 "rules": t.rules.len(), "notes": t.notes}),

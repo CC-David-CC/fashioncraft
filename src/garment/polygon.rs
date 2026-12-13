@@ -97,6 +97,11 @@ fn intersects(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> bool {
     }
     cross(a, b, c) * cross(a, b, d) <= eps * eps && cross(c, d, a) * cross(c, d, b) <= eps * eps
 }
+pub(crate) struct ValidatedOutline {
+    points: Vec<DVec2>,
+    segments: Vec<String>,
+    owners: Vec<usize>,
+}
 impl PolygonPattern {
     /// Structural outer-contour preconditions shared by `build` and by the
     /// public marking helpers. A hand-edited polygon can reach
@@ -169,8 +174,9 @@ impl PolygonPattern {
             .map(|(edge, value)| format!("Ignored target length for boundary {edge}: {value}"))
             .collect()
     }
-    pub fn build(&self, m: &Material) -> Result<MeshedPolygon, String> {
-        m.validate()?;
+    /// Validate outer contour structure, names, curves, markings, flatness, simplicity,
+    /// signed area, holes, and internal lines — everything `build` checks before meshing.
+    pub(crate) fn validate_for_build(&self) -> Result<ValidatedOutline, String> {
         let n = self.points.len();
         if !(3..=4096).contains(&n)
             || self.edges.len() != n
@@ -237,6 +243,24 @@ impl PolygonPattern {
             return Err("Polygon must have positive signed area in (u,v)".into());
         }
         super::domain::validate(self, &points)?;
+        Ok(ValidatedOutline {
+            points,
+            segments,
+            owners,
+        })
+    }
+    /// Run the exact geometric validation performed by [`Self::build`] prior to triangulation,
+    /// returning the flattened outer contour.
+    pub fn validate_geometry(&self) -> Result<Vec<DVec2>, String> {
+        self.validate_for_build().map(|v| v.points)
+    }
+    pub fn build(&self, m: &Material) -> Result<MeshedPolygon, String> {
+        m.validate()?;
+        let ValidatedOutline {
+            points,
+            segments,
+            owners,
+        } = self.validate_for_build()?;
         let settings = self.meshing_settings();
         let meshing::TriangulatedContour {
             uv,

@@ -42,6 +42,15 @@ pub struct RuleTable {
     pub notes: Vec<String>,
 }
 
+impl RuleTable {
+    /// Whether `rule` moves in at least one size (beyond 1 nm floating-point noise).
+    pub fn rule_moves(&self, rule: i64) -> bool {
+        self.rules
+            .get(&rule)
+            .is_some_and(|growths| growths.iter().any(|g| g.length_squared() > 1e-18))
+    }
+}
+
 /// A size name as the size list can hold it: 7-bit ASCII, no spaces.
 pub fn size_word(name: &str) -> String {
     let word: String = crate::garment::dxf_aama::ascii(name)
@@ -49,6 +58,19 @@ pub fn size_word(name: &str) -> String {
         .collect::<Vec<_>>()
         .join("_");
     if word.is_empty() { "?".into() } else { word }
+}
+
+/// Rule table name for export: 7-bit ASCII uppercase word, capped at [`super::MAX_NAME_LEN`]
+/// (40) characters so FashionCraft can always re-import its own `.rul` file.
+pub fn table_name(raw: &str) -> String {
+    let word = size_word(&raw.to_uppercase());
+    let capped: String = word.chars().take(super::MAX_NAME_LEN).collect();
+    let trimmed = capped.trim_end_matches(['-', '_']);
+    if trimmed.is_empty() || trimmed == "?" {
+        "RULES".into()
+    } else {
+        trimmed.into()
+    }
 }
 
 fn number(value: f64, units: Units) -> String {
