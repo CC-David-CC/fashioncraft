@@ -17,7 +17,7 @@ Save / Discard / Cancel appears before opening, creating or closing with unsaved
 ## Partial sewing
 
 1. Select Sew, then select A and B in either view. Full edges are the default.
-2. Adjust From, To or Length in millimetres. Alternatively, enable **Pick partial range** and click two endpoints on the same boundary; repeat for the other side. Click order sets that segment's direction.
+2. Adjust From, To or Length in millimetres. Alternatively, enable **Pick partial range** (or choose **Free sewing** / **M:N free sewing**) and click two endpoints on the same boundary; repeat for the other side. Click order sets that segment's direction. While pattern snapping is active, clicks (and dragged range handles) within the board's existing point-snap radius (`SNAP_POINT_PX = 10 px` in screen space) of any internal-shape anchor or outer/hole contour corner snap to that exact corner's rest arclength; clicks outside that radius remain unsnapped. On a closed internal shape, pairing the closing corner (`0.0` / `1.0`) with another corner selects the shorter arc along the loop so clicking two consecutive corners yields that exact side without splitting the internal line.
 3. Drag the pink endpoint handles in either view. Labels identify side, segment and direction; the thick highlighted portion is the actual sewing interval.
 4. Compare lengths in the card beside the pointer. Reverse a segment or the entire B side if needed. Explicitly allow different lengths, then click either canvas to stitch. Enter also confirms a single pair.
 

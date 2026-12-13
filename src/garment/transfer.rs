@@ -101,11 +101,149 @@ pub(crate) fn closest_on_triangle(q: DVec3, [a, b, c]: [DVec3; 3]) -> DVec3 {
         .unwrap()
 }
 
-/// Lay a piece on another piece's draped surface: each of `moved` goes onto the plane of the
-/// nearest face of the `target` surface (positions `target_x`, triangles `target_triangles`
-/// indexing them) and then `offset` along that face's normal, outwards (away from the vertical axis
-/// through `axis`) when `over`, inwards otherwise. For facings, linings, cuffs and collars
-/// that are sewn to the target and should start on it, not through it.
+/// Consistent outward sign (`+1` or `-1`) for the triangle cross products of `target_triangles`
+/// relative to the vertical axis through `axis`. Falls back to `-1` (ClothCraft's `(u, -v, 0)`
+/// front-face convention) when `axis` lies in the surface's plane or the surface is horizontal.
+fn surface_outward_sign(target_x: &[DVec3], target_triangles: &[[usize; 3]], axis: DVec3) -> f64 {
+    let mut vote = 0.0;
+    let mut weight = 0.0;
+    for t in target_triangles {
+        let [a, b, c] = t.map(|i| target_x[i]);
+        let cross = (b - a).cross(c - a);
+        let centre = (a + b + c) / 3.0;
+        let mut away = centre - axis;
+        away.y = 0.0;
+        vote += cross.dot(away);
+        weight += cross.length() * away.length();
+    }
+    if weight > 0.0 && vote.abs() > 1e-6 * weight {
+        if vote >= 0.0 { 1.0 } else { -1.0 }
+    } else {
+        -1.0
+    }
+}
+
+/// Closest point on `target_triangles` to `q`, together with its squared distance and outward unit
+/// normal oriented by `outward_sign`.
+fn closest_on_surface(
+    q: DVec3,
+    target_x: &[DVec3],
+    target_triangles: &[[usize; 3]],
+    outward_sign: f64,
+) -> (f64, DVec3, DVec3) {
+    let mut best = (f64::INFINITY, q, DVec3::Z);
+    for t in target_triangles {
+        let corners = t.map(|i| target_x[i]);
+        let p = closest_on_triangle(q, corners);
+        let d = p.distance_squared(q);
+        if d < best.0 {
+            let normal = (corners[1] - corners[0])
+                .cross(corners[2] - corners[0])
+                .normalize_or_zero()
+                * outward_sign;
+            best = (d, p, normal);
+        }
+    }
+    best
+}
+
+/// Tangential distance from `q` to its closest triangle on `target_triangles` (zero whenever `q`
+/// projects orthogonally onto the interior of a target face).
+fn tangential_offset(
+    q: DVec3,
+    target_x: &[DVec3],
+    target_triangles: &[[usize; 3]],
+    outward_sign: f64,
+) -> f64 {
+    let (_, closest, normal) = closest_on_surface(q, target_x, target_triangles, outward_sign);
+    let diff = q - closest;
+    (diff - normal * diff.dot(normal)).length()
+}
+
+/// Best-fit unit normal of a point cloud around `centre`, or `None` when degenerate/collinear.
+fn cloud_normal(points: &[DVec3], centre: DVec3) -> Option<DVec3> {
+    if points.len() < 3 {
+        return None;
+    }
+    // Principal direction 1: farthest point from centre.
+    let mut e1 = DVec3::ZERO;
+    let mut best1 = 0.0;
+    for &p in points {
+        let d = p - centre;
+        let l2 = d.length_squared();
+        if l2 > best1 {
+            best1 = l2;
+            e1 = d;
+        }
+    }
+    if best1 <= 1e-18 {
+        return None;
+    }
+    e1 /= best1.sqrt();
+    // Principal direction 2: farthest perpendicular component from e1.
+    let mut e2 = DVec3::ZERO;
+    let mut best2 = 0.0;
+    for &p in points {
+        let d = p - centre;
+        let perp = d - e1 * d.dot(e1);
+        let l2 = perp.length_squared();
+        if l2 > best2 {
+            best2 = l2;
+            e2 = perp;
+        }
+    }
+    if best2 <= 1e-18 {
+        return None;
+    }
+    e2 /= best2.sqrt();
+    Some(e1.cross(e2).normalize_or_zero())
+}
+
+/// Support `points` (already brought near `target_triangles`) onto `target_triangles` at signed
+/// normal offset `±offset`, using iterative plane projection so curved facet creases settle to a
+/// fixed point at the exact margin.
+fn project_onto_surface(
+    points: &[DVec3],
+    target_x: &[DVec3],
+    target_triangles: &[[usize; 3]],
+    outward_sign: f64,
+    over: bool,
+    offset: f64,
+) -> Vec<DVec3> {
+    let sign = if over { 1.0 } else { -1.0 };
+    points
+        .iter()
+        .map(|&q| {
+            // Two surface-plane passes snap curved-crease projections onto the landed face while
+            // keeping points past a boundary edge spaced out instead of piling up on the edge.
+            let (_, closest1, n1) = closest_on_surface(q, target_x, target_triangles, outward_sign);
+            let p1 = q - n1 * (q - closest1).dot(n1);
+            let (_, closest2, n2) =
+                closest_on_surface(p1, target_x, target_triangles, outward_sign);
+            let p2 = p1 - n2 * (p1 - closest2).dot(n2);
+            let mut r = p2 + n2 * (sign * offset);
+            // Fixed-point refinement for concave-side facet creases (e.g. Under on a convex curve):
+            // if the offset point crossed onto a closer neighbour facet, re-offset from that facet
+            // so the margin is respected against the whole surface and repeating is idempotent.
+            for _ in 0..3 {
+                let (_, c_r, n_r) = closest_on_surface(r, target_x, target_triangles, outward_sign);
+                let p_r = r - n_r * (r - c_r).dot(n_r);
+                let next = p_r + n_r * (sign * offset);
+                if next.distance(r) <= 1e-13 {
+                    return next;
+                }
+                r = next;
+            }
+            r
+        })
+        .collect()
+}
+
+/// Lay a piece on another piece's draped surface: if `moved` starts off to the side of the
+/// `target` surface (positions `target_x`, triangles `target_triangles` indexing them), first
+/// bring it rigidly onto the nearest zone of `target`, aligned with `target`'s local surface
+/// normal, and then lay each vertex onto `target`'s surface at `offset` along the outward normal
+/// (away from the vertical axis through `axis`) when `over`, inwards otherwise.
 pub fn superimpose_positions(
     moved: &[DVec3],
     target_x: &[DVec3],
@@ -114,39 +252,350 @@ pub fn superimpose_positions(
     over: bool,
     offset: f64,
 ) -> Vec<DVec3> {
-    if target_triangles.is_empty() {
+    if target_triangles.is_empty() || moved.is_empty() {
         return moved.to_vec();
     }
-    moved
+    let outward_sign = surface_outward_sign(target_x, target_triangles, axis);
+    let centre = moved.iter().copied().sum::<DVec3>() / moved.len() as f64;
+    let off_count = moved
         .iter()
-        .map(|&q| {
-            let mut best = (f64::INFINITY, q, DVec3::ZERO);
-            for t in target_triangles {
-                let corners = t.map(|i| target_x[i]);
-                let p = closest_on_triangle(q, corners);
-                let d = p.distance_squared(q);
-                if d < best.0 {
-                    let normal = (corners[1] - corners[0])
-                        .cross(corners[2] - corners[0])
-                        .normalize_or_zero();
-                    best = (d, p, normal);
+        .filter(|&&q| tangential_offset(q, target_x, target_triangles, outward_sign) > 1e-3)
+        .count();
+    let (_, p_near, n_near) = closest_on_surface(centre, target_x, target_triangles, outward_sign);
+    let centre_tang = {
+        let d = centre - p_near;
+        (d - n_near * d.dot(n_near)).length()
+    };
+
+    let brought: Vec<DVec3> = if off_count > 0
+        && (centre_tang > 1e-3 || (off_count * 2 > moved.len() && centre.distance(p_near) > 0.05))
+    {
+        // Area-weighted centroid of the target surface.
+        let (mut c_target, mut area_sum) = (DVec3::ZERO, 0.0);
+        for t in target_triangles {
+            let [a, b, c] = t.map(|i| target_x[i]);
+            let area = 0.5 * (b - a).cross(c - a).length();
+            c_target += ((a + b + c) / 3.0) * area;
+            area_sum += area;
+        }
+        if area_sum > 0.0 {
+            c_target /= area_sum;
+        } else {
+            c_target = p_near;
+        }
+        let to_interior = c_target - p_near;
+        let mut tang_in = (to_interior - n_near * to_interior.dot(n_near)).normalize_or_zero();
+        if tang_in == DVec3::ZERO {
+            let approach = p_near - centre;
+            tang_in = (approach - n_near * approach.dot(n_near)).normalize_or_zero();
+        }
+        let align = |target_n: DVec3| -> glam::DQuat {
+            let Some(mut n_m) = cloud_normal(moved, centre) else {
+                return glam::DQuat::IDENTITY;
+            };
+            if n_m.dot(target_n) < 0.0 {
+                n_m = -n_m;
+            }
+            glam::DQuat::from_rotation_arc(n_m, target_n)
+        };
+        let rot_near = align(n_near);
+        let half_extent = moved
+            .iter()
+            .map(|&q| (rot_near * (q - centre)).dot(tang_in).abs())
+            .fold(0.0_f64, f64::max);
+        let max_inward = to_interior.dot(tang_in).max(0.0);
+        let inward_step = half_extent.min(max_inward);
+        let anchor_raw = p_near + tang_in * inward_step;
+        let (_, mut anchor, n_anchor) =
+            closest_on_surface(anchor_raw, target_x, target_triangles, outward_sign);
+        let rot = align(n_anchor);
+        let mut placed: Vec<DVec3> = moved.iter().map(|&q| anchor + rot * (q - centre)).collect();
+        // If any rotated corner of `moved` still overhangs a target boundary edge, nudge the
+        // landing anchor inward along the worst overhang vector so the piece sits cleanly inside
+        // the target footprint (monotonically reducing overhang without oscillating when `moved`
+        // is larger than `target`).
+        for _ in 0..4 {
+            let mut worst_shift = DVec3::ZERO;
+            let mut worst_len = 0.0;
+            for &q in &placed {
+                let (_, closest, n) =
+                    closest_on_surface(q, target_x, target_triangles, outward_sign);
+                let diff = closest - q;
+                let tang = diff - n * diff.dot(n);
+                let len = tang.length();
+                if len > worst_len {
+                    worst_len = len;
+                    worst_shift = tang;
                 }
             }
-            let (_, closest, mut normal) = best;
-            // Onto the plane of the nearest face rather than its closest point: points past
-            // the target's edge keep their spacing instead of piling up on that edge.
-            let p = q - normal * (q - closest).dot(normal);
-            let mut away = p - axis;
-            away.y = 0.;
-            if normal.dot(away) < 0. {
-                normal = -normal;
+            if worst_len <= 1e-6 {
+                break;
             }
-            if !over {
-                normal = -normal;
+            let (_, next_anchor, next_n) = closest_on_surface(
+                anchor + worst_shift,
+                target_x,
+                target_triangles,
+                outward_sign,
+            );
+            let next_rot = align(next_n);
+            let next_placed: Vec<DVec3> = moved
+                .iter()
+                .map(|&q| next_anchor + next_rot * (q - centre))
+                .collect();
+            let next_worst = next_placed
+                .iter()
+                .map(|&q| tangential_offset(q, target_x, target_triangles, outward_sign))
+                .fold(0.0_f64, f64::max);
+            if next_worst + 1e-9 < worst_len {
+                anchor = next_anchor;
+                placed = next_placed;
+            } else {
+                break;
             }
-            p + normal * offset
-        })
-        .collect()
+        }
+        placed
+    } else {
+        moved.to_vec()
+    };
+
+    project_onto_surface(
+        &brought,
+        target_x,
+        target_triangles,
+        outward_sign,
+        over,
+        offset,
+    )
+}
+
+/// Lay piece `panel` over (`over = true`) or under (`over = false`) its `partners` in `garment`
+/// at their current 3D positions `x`, `offset` metres clear of the target surface. When active
+/// seams join `panel` to `partners`, the piece is first brought rigidly to `partners` along those
+/// seam correspondences (from its rest material coordinates `garment.mesh.uv`, so placement is
+/// independent of where `panel` started and repeating is bit-identical); otherwise it falls back
+/// to bringing `panel` toward the nearest zone of `partners`. Returns `None` if `panel` or
+/// `partners` have no geometry.
+#[allow(clippy::too_many_arguments)]
+pub fn superimpose_panel(
+    template: &super::GarmentTemplate,
+    garment: &super::CompiledGarment,
+    x: &[DVec3],
+    panel: &str,
+    partners: &std::collections::BTreeSet<&str>,
+    axis: DVec3,
+    over: bool,
+    offset: f64,
+) -> Option<Vec<DVec3>> {
+    let moved = garment.panels.iter().find(|p| p.id == panel)?;
+    let target_triangles: Vec<[usize; 3]> = garment
+        .panels
+        .iter()
+        .filter(|p| partners.contains(p.id.as_str()))
+        .flat_map(|p| garment.mesh.triangles[p.triangles.clone()].iter())
+        .map(|t| t.vertices)
+        .collect();
+    if target_triangles.is_empty() {
+        return None;
+    }
+    let outward_sign = surface_outward_sign(x, &target_triangles, axis);
+    let partner_ranges: Vec<&super::template::PanelRange> = garment
+        .panels
+        .iter()
+        .filter(|p| partners.contains(p.id.as_str()))
+        .collect();
+    let is_partner_vertex = |v: usize| partner_ranges.iter().any(|r| r.vertices.contains(&v));
+
+    // Collect seam correspondences (rest UV on `moved`, current 3D position on `partners`, and the
+    // partner vertex ids on that seam segment for local normal/interior lookup).
+    let at = |side: &[(usize, f64); 2]| side.iter().map(|(v, w)| x[*v] * *w).sum::<DVec3>();
+    let uv_at = |side: &[(usize, f64); 2]| {
+        side.iter()
+            .map(|(v, w)| garment.mesh.uv[*v] * *w)
+            .sum::<glam::DVec2>()
+    };
+    let mut pairs: Vec<(glam::DVec2, DVec3, [usize; 2])> = Vec::new();
+    for spec in &template.seams {
+        let touches_moved = spec.references().any(|r| r.panel == panel);
+        let touches_partner = spec
+            .references()
+            .any(|r| partners.contains(r.panel.as_str()));
+        if !touches_moved || !touches_partner {
+            continue;
+        }
+        let Some(seam) = garment.seams.iter().find(|s| s.id == spec.id) else {
+            continue;
+        };
+        let guides = if !seam.pairs.is_empty() {
+            &seam.pairs
+        } else {
+            &seam.guides
+        };
+        for g in guides {
+            let (s_m, s_p) = if moved.vertices.contains(&g[0][0].0) && is_partner_vertex(g[1][0].0)
+            {
+                (&g[0], &g[1])
+            } else if moved.vertices.contains(&g[1][0].0) && is_partner_vertex(g[0][0].0) {
+                (&g[1], &g[0])
+            } else {
+                continue;
+            };
+            pairs.push((uv_at(s_m), at(s_p), [s_p[0].0, s_p[1].0]));
+        }
+    }
+
+    let moved_uv = &garment.mesh.uv[moved.vertices.clone()];
+    if let Some(brought) = align_uv_to_seam(moved_uv, &pairs, x, &target_triangles, outward_sign) {
+        return Some(project_onto_surface(
+            &brought,
+            x,
+            &target_triangles,
+            outward_sign,
+            over,
+            offset,
+        ));
+    }
+
+    Some(superimpose_positions(
+        &x[moved.vertices.clone()],
+        x,
+        &target_triangles,
+        axis,
+        over,
+        offset,
+    ))
+}
+
+/// Rigidly embed a piece's rest 2D coordinates `moved_uv` into 3D space along seam correspondences
+/// `(u_k, p_k, partner_verts_k)` on `target_triangles`. Uses the exact 2D-to-3D polar factor when
+/// the seam points span 2D, and a local tangent frame oriented into `target`'s interior when the
+/// seam is a single straight line.
+fn align_uv_to_seam(
+    moved_uv: &[glam::DVec2],
+    pairs: &[(glam::DVec2, DVec3, [usize; 2])],
+    target_x: &[DVec3],
+    target_triangles: &[[usize; 3]],
+    outward_sign: f64,
+) -> Option<Vec<DVec3>> {
+    if pairs.len() < 2 || moved_uv.is_empty() {
+        return None;
+    }
+    let n = pairs.len() as f64;
+    let c_u = pairs.iter().map(|(u, _, _)| *u).sum::<glam::DVec2>() / n;
+    let c_p = pairs.iter().map(|(_, p, _)| *p).sum::<DVec3>() / n;
+
+    // 3x2 cross-covariance M = sum (p_k - c_p) (u_k - c_u)^T = [m1, m2].
+    let (mut m1, mut m2) = (DVec3::ZERO, DVec3::ZERO);
+    for (u, p, _) in pairs {
+        let du = *u - c_u;
+        let dp = *p - c_p;
+        m1 += dp * du.x;
+        m2 += dp * du.y;
+    }
+    let g11 = m1.dot(m1);
+    let g12 = m1.dot(m2);
+    let g22 = m2.dot(m2);
+    let trace = g11 + g22;
+    let diff = g11 - g22;
+    let disc = diff.hypot(2.0 * g12);
+    let lambda1 = 0.5 * (trace + disc);
+    let lambda2 = (0.5 * (trace - disc)).max(0.0);
+    if lambda1 <= 1e-18 {
+        return None;
+    }
+    let angle = 0.5 * (2.0 * g12).atan2(diff);
+    let v1 = glam::DVec2::new(angle.cos(), angle.sin());
+    let v2 = glam::DVec2::new(-v1.y, v1.x);
+
+    // Rank 2 (multi-edge or curved seam): exact 2D-to-3D Procrustes polar factor [e1, e2].
+    if lambda2 > 1e-8 * lambda1 {
+        let w1 = (m1 * v1.x + m2 * v1.y).normalize_or_zero();
+        let w2_raw = m1 * v2.x + m2 * v2.y;
+        let w2 = (w2_raw - w1 * w2_raw.dot(w1)).normalize_or_zero();
+        if w1 != DVec3::ZERO && w2 != DVec3::ZERO {
+            let e1 = w1 * v1.x + w2 * v2.x;
+            let e2 = w1 * v1.y + w2 * v2.y;
+            return Some(
+                moved_uv
+                    .iter()
+                    .map(|&u| {
+                        let d = u - c_u;
+                        c_p + e1 * d.x + e2 * d.y
+                    })
+                    .collect(),
+            );
+        }
+    }
+
+    // Rank 1 (single straight seam edge): align along the seam and extend into the target surface.
+    let u_dir = v1;
+    let along = (m1 * v1.x + m2 * v1.y).normalize_or_zero();
+    if along == DVec3::ZERO {
+        return None;
+    }
+    let seam_verts: std::collections::BTreeSet<usize> = pairs
+        .iter()
+        .flat_map(|(_, _, vs)| vs.iter().copied())
+        .collect();
+
+    let mut n_seam = DVec3::ZERO;
+    let mut adj_tris: Vec<(DVec3, f64)> = Vec::new();
+    for t in target_triangles {
+        if t.iter().any(|v| seam_verts.contains(v)) {
+            let [a, b, c] = t.map(|i| target_x[i]);
+            let cross = (b - a).cross(c - a) * outward_sign;
+            let area = 0.5 * cross.length();
+            n_seam += cross;
+            adj_tris.push(((a + b + c) / 3.0, area));
+        }
+    }
+    if n_seam.length_squared() <= 1e-24 {
+        for &(_, p, _) in pairs {
+            let (_, _, n_loc) = closest_on_surface(p, target_x, target_triangles, outward_sign);
+            n_seam += n_loc;
+        }
+    }
+    n_seam = (n_seam - along * n_seam.dot(along)).normalize_or_zero();
+    if n_seam == DVec3::ZERO {
+        return None;
+    }
+
+    let c_moved_uv = moved_uv.iter().copied().sum::<glam::DVec2>() / moved_uv.len() as f64;
+    let mut side_2d = u_dir.perp();
+    if side_2d.dot(c_moved_uv - c_u) < 0.0 {
+        side_2d = -side_2d;
+    }
+
+    let mut across = n_seam.cross(along).normalize_or_zero();
+    // On an outer boundary of the target, adjacent partner triangles sit on one side of the seam;
+    // fold the moved piece onto that interior side so it overlaps the target surface. On an
+    // internal line, partner triangles sit on both sides, so keep the piece's front face outward.
+    let (mut sum_signed, mut sum_abs) = (0.0, 0.0);
+    for (tri_c, area) in &adj_tris {
+        let proj = (*tri_c - c_p).dot(across);
+        sum_signed += proj * area;
+        sum_abs += proj.abs() * area;
+    }
+    if sum_abs > 0.0 && sum_signed.abs() > 0.35 * sum_abs {
+        if sum_signed < 0.0 {
+            across = -across;
+        }
+    } else {
+        let u_axis_3d = along * u_dir.x + across * side_2d.x;
+        let v_axis_3d = along * u_dir.y + across * side_2d.y;
+        if v_axis_3d.cross(u_axis_3d).dot(n_seam) < 0.0 {
+            across = -across;
+        }
+    }
+
+    Some(
+        moved_uv
+            .iter()
+            .map(|&u| {
+                let d = u - c_u;
+                c_p + along * d.dot(u_dir) + across * d.dot(side_2d)
+            })
+            .collect(),
+    )
 }
 
 /// Fold arrangement: the part of `panel` on one side of the straight line through its
@@ -312,8 +761,10 @@ pub fn lay_beside(
 }
 
 /// Superimpose (side) for piece `panel` of `template` as compiled in `garment`, its cloth at
-/// `x`: laid flat beside the piece its first seam with another piece joins it to, the seam
-/// edges meeting, `gap` apart. Returns the piece's vertices and their positions.
+/// `x`: laid beside the piece its first seam with another piece joins it to, the seam edges
+/// meeting `gap` apart along the partner's local surface tangent (flat in the local tangent plane
+/// when the partner seam is straight, and following the seam curve when the partner seam bends).
+/// Returns the piece's vertices and their positions.
 pub fn superimpose_side(
     template: &super::GarmentTemplate,
     garment: &super::CompiledGarment,
@@ -341,10 +792,12 @@ pub fn superimpose_side(
         .iter()
         .find(|s| s.id == spec.id)
         .ok_or("That seam is not sewn")?;
-    let (first, last) = (
-        seam.guides.first().ok_or("That seam is not sewn")?,
-        seam.guides.last().ok_or("That seam is not sewn")?,
-    );
+    let raw_guides = if !seam.pairs.is_empty() {
+        &seam.pairs
+    } else {
+        &seam.guides
+    };
+    let first = raw_guides.first().ok_or("That seam is not sewn")?;
     let at = |side: &[(usize, f64); 2]| side.iter().map(|(v, w)| x[*v] * *w).sum::<DVec3>();
     let uv_at = |side: &[(usize, f64); 2]| {
         side.iter()
@@ -356,22 +809,242 @@ pub fn superimpose_side(
     } else {
         (1, 0)
     };
-    let normal = garment.mesh.triangles[partner.triangles.clone()]
-        .iter()
-        .map(|t| {
-            let [p, q, r] = t.vertices.map(|i| x[i]);
-            (q - p).cross(r - p)
-        })
-        .sum::<DVec3>();
-    let centre =
+
+    struct SideSample {
+        uv: glam::DVec2,
+        pos: DVec3,
+        partner_verts: [(usize, f64); 2],
+    }
+
+    // Ordered seam samples filtered for non-degenerate steps.
+    let mut samples: Vec<SideSample> = Vec::with_capacity(raw_guides.len());
+    for g in raw_guides {
+        let uv = uv_at(&g[k_moved]);
+        let pos = at(&g[k_partner]);
+        let partner_verts = g[k_partner];
+        if let Some(prev) = samples.last()
+            && (uv.distance(prev.uv) < 1e-9 || pos.distance(prev.pos) < 1e-9)
+        {
+            continue;
+        }
+        samples.push(SideSample {
+            uv,
+            pos,
+            partner_verts,
+        });
+    }
+    if samples.len() < 2 {
+        return Err("The seam is too short to lay a piece beside it".into());
+    }
+
+    // Precompute partner triangles for local normal and away-from-partner frame along the seam.
+    let partner_tris: Vec<([usize; 3], DVec3, f64, DVec3)> = garment.mesh.triangles
+        [partner.triangles.clone()]
+    .iter()
+    .map(|t| {
+        let [a, b, c] = t.vertices.map(|i| x[i]);
+        let cross = (b - a).cross(c - a);
+        let area = 0.5 * cross.length();
+        (t.vertices, cross, area, (a + b + c) / 3.0)
+    })
+    .collect();
+    let global_normal: DVec3 = partner_tris.iter().map(|(_, n, _, _)| *n).sum();
+    let global_centre =
         x[partner.vertices.clone()].iter().sum::<DVec3>() / partner.vertices.len().max(1) as f64;
-    let placed = lay_beside(
-        &garment.mesh.uv[moved.vertices.clone()],
-        [uv_at(&first[k_moved]), uv_at(&last[k_moved])],
-        [at(&first[k_partner]), at(&last[k_partner])],
-        normal,
-        centre,
-        gap,
-    )?;
+
+    let m = samples.len();
+    let mut locals_n = Vec::with_capacity(m);
+    let mut locals_along = Vec::with_capacity(m);
+    let mut locals_across = Vec::with_capacity(m);
+    for k in 0..m {
+        let p_k = samples[k].pos;
+        let pverts = samples[k].partner_verts;
+        let along_raw = if k == 0 {
+            samples[1].pos - samples[0].pos
+        } else if k + 1 == m {
+            samples[m - 1].pos - samples[m - 2].pos
+        } else {
+            samples[k + 1].pos - samples[k - 1].pos
+        };
+        let along = along_raw.normalize_or_zero();
+
+        let (mut n_sum, mut c_sum, mut a_sum) = (DVec3::ZERO, DVec3::ZERO, 0.0);
+        for &(verts, cross, area, tri_c) in &partner_tris {
+            let mut weight = 0.0;
+            for &(pv, pw) in &pverts {
+                if pw > 1e-6 && verts.contains(&pv) {
+                    weight += pw;
+                }
+            }
+            if weight > 0.0 {
+                n_sum += cross * weight;
+                c_sum += tri_c * (area * weight);
+                a_sum += area * weight;
+            }
+        }
+        if n_sum.length_squared() <= 1e-24 {
+            n_sum = global_normal;
+        }
+        let adj_c = if a_sum > 0.0 {
+            c_sum / a_sum
+        } else {
+            global_centre
+        };
+        let n_k = (n_sum - along * n_sum.dot(along)).normalize_or_zero();
+        let mut across_k = n_k.cross(along).normalize_or_zero();
+        if across_k.dot(adj_c - p_k) > 0.0 {
+            across_k = -across_k;
+        }
+        locals_n.push(n_k);
+        locals_along.push(along);
+        locals_across.push(across_k);
+    }
+
+    let p0 = samples[0].pos;
+    let p_last = samples[m - 1].pos;
+    let chord = p_last - p0;
+    let chord_len = chord.length();
+    let chord_dir = if chord_len > 1e-9 {
+        chord / chord_len
+    } else {
+        DVec3::ZERO
+    };
+    let is_straight_3d = chord_len > 1e-6
+        && samples.iter().all(|s| {
+            let rel = s.pos - p0;
+            let perp = rel - chord_dir * rel.dot(chord_dir);
+            perp.length() <= 1e-4
+        })
+        && locals_across
+            .iter()
+            .all(|a| a.dot(locals_across[0]) > 0.9998);
+
+    let moved_uv = &garment.mesh.uv[moved.vertices.clone()];
+    let placed = if is_straight_3d {
+        let n_seam = locals_n.iter().copied().sum::<DVec3>().normalize_or_zero();
+        let across_avg = locals_across
+            .iter()
+            .copied()
+            .sum::<DVec3>()
+            .normalize_or_zero();
+        let normal = if n_seam != DVec3::ZERO {
+            n_seam
+        } else {
+            global_normal
+        };
+        let ref_centre = if across_avg != DVec3::ZERO {
+            p0 - across_avg
+        } else {
+            global_centre
+        };
+        lay_beside(
+            moved_uv,
+            [samples[0].uv, samples[m - 1].uv],
+            [p0, p_last],
+            normal,
+            ref_centre,
+            gap,
+        )?
+    } else {
+        // Curved 3D seam: map each vertex of `moved` by its rest coordinates (s, d) relative to
+        // the seam polyline and lay it along the partner's curved seam frame (p(s), along(s),
+        // across(s)) clear of the partner by `gap`.
+        let mut su = vec![0.0; m];
+        let mut sp = vec![0.0; m];
+        for k in 1..m {
+            su[k] = su[k - 1] + samples[k - 1].uv.distance(samples[k].uv);
+            sp[k] = sp[k - 1] + samples[k - 1].pos.distance(samples[k].pos);
+        }
+        let total_u = *su.last().unwrap();
+        let total_p = *sp.last().unwrap();
+        if total_u <= 1e-9 || total_p <= 1e-9 {
+            return Err("The seam is too short to lay a piece beside it".into());
+        }
+        let u0 = samples[0].uv;
+        let u_last = samples[m - 1].uv;
+        let u_chord = u_last - u0;
+        let u_chord_len = u_chord.length();
+        let u_dir = if u_chord_len > 1e-9 {
+            u_chord / u_chord_len
+        } else {
+            glam::DVec2::X
+        };
+        let straight_2d = u_chord_len > 1e-6
+            && samples.iter().all(|s| {
+                let rel = s.uv - u0;
+                (rel - u_dir * rel.dot(u_dir)).length() <= 1e-5
+            });
+        let uv_centre =
+            moved_uv.iter().copied().sum::<glam::DVec2>() / moved_uv.len().max(1) as f64;
+        let mut side_2d = u_dir.perp();
+        if side_2d.dot(uv_centre - u0) < 0.0 {
+            side_2d = -side_2d;
+        }
+        // Sample the 3D seam polyline at normalized arclength `frac` in 0..=1.
+        let frame_at = |frac: f64| -> (DVec3, DVec3, DVec3) {
+            let target_s = frac.clamp(0.0, 1.0) * total_p;
+            let idx = sp
+                .partition_point(|&v| v <= target_s)
+                .saturating_sub(1)
+                .min(m - 2);
+            let span = (sp[idx + 1] - sp[idx]).max(1e-12);
+            let w = ((target_s - sp[idx]) / span).clamp(0.0, 1.0);
+            let pos = samples[idx].pos.lerp(samples[idx + 1].pos, w);
+            let along = locals_along[idx]
+                .lerp(locals_along[idx + 1], w)
+                .normalize_or_zero();
+            let across_raw = locals_across[idx].lerp(locals_across[idx + 1], w);
+            let across = (across_raw - along * across_raw.dot(along)).normalize_or_zero();
+            (pos, along, across)
+        };
+        moved_uv
+            .iter()
+            .map(|&u| {
+                let (s, d) = if straight_2d {
+                    let rel = u - u0;
+                    (rel.dot(u_dir), rel.dot(side_2d))
+                } else {
+                    // Closest point on the 2D seam polyline, extending linearly past endpoints.
+                    let mut best_d2 = f64::INFINITY;
+                    let mut best_s = 0.0;
+                    let mut best_signed_d = 0.0;
+                    for j in 0..m - 1 {
+                        let a = samples[j].uv;
+                        let b = samples[j + 1].uv;
+                        let seg = b - a;
+                        let seg_len = seg.length();
+                        if seg_len <= 1e-12 {
+                            continue;
+                        }
+                        let dir = seg / seg_len;
+                        let raw_proj = (u - a).dot(dir);
+                        let clamped = raw_proj.clamp(0.0, seg_len);
+                        let foot = a + dir * clamped;
+                        let d2 = u.distance_squared(foot);
+                        if d2 < best_d2 {
+                            best_d2 = d2;
+                            let mut seg_side = dir.perp();
+                            if seg_side.dot(uv_centre - a) < 0.0 {
+                                seg_side = -seg_side;
+                            }
+                            best_s = if (j == 0 && raw_proj < 0.0)
+                                || (j + 2 == m && raw_proj > seg_len)
+                            {
+                                su[j] + raw_proj
+                            } else {
+                                su[j] + clamped
+                            };
+                            best_signed_d = (u - a).dot(seg_side);
+                        }
+                    }
+                    (best_s, best_signed_d)
+                };
+                let s_clamped = s.clamp(0.0, total_u);
+                let (pos, along, across) = frame_at(s_clamped / total_u);
+                pos + along * (s - s_clamped) + across * (d + gap)
+            })
+            .collect()
+    };
+
     Ok(moved.vertices.clone().zip(placed).collect())
 }

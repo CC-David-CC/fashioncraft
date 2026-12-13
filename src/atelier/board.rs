@@ -2298,7 +2298,11 @@ impl Atelier {
     pub(super) fn board_hit(&self, rect: egui::Rect, pos: egui::Pos2) -> Option<Hit> {
         let mut edge = None;
         let mut body = None;
-        let mut best = 9.;
+        let mut best = if self.authoring.tool == Tool::Sew && self.authoring.sewing.partial {
+            SNAP_POINT_PX
+        } else {
+            9.
+        };
         let lines_locked = self.project.template.internal_lines_locked;
         for i in (0..self.project.template.panels.len()).rev() {
             let p = &self.project.template.panels[i];
@@ -3982,6 +3986,16 @@ impl Atelier {
                         self.authoring.error = None;
                     }
                 }
+            } else if self.authoring.tool == Tool::Sew
+                && self.authoring.sewing.partial
+                && let Some((start, _)) = self.authoring.sewing.start.clone()
+                && self.pointer_near_boundary_corner_2d(&start, rect, pos)
+            {
+                let mut reference = start;
+                reference.range = [0., 1.];
+                reference.reversed = false;
+                let t = self.boundary_parameter(&reference, rect, pos, false);
+                self.pick_sewing_boundary(reference, t, pos);
             } else if let Some(hit) = self.board_hit(rect, pos) {
                 let panel = &self.project.template.panels[hit.index];
                 let id = panel.id.clone();
