@@ -718,6 +718,79 @@ fn distance_to(p: DVec2, ring: &[DVec2]) -> f64 {
     super::read::ring_distance(p, ring)
 }
 
+/// How close a grade-rule point must sit to the sew outline to count as an outline grade
+/// point directly (metres, 0.05 mm).
+pub(crate) const GRADE_SPLIT_TOL_M: f64 = 0.05e-3;
+
+/// Extra margin (metres, 2 mm) added to the mitered local seam allowance when projecting
+/// cut-line-only grade points onto their nearest sew vertex, so stray or distant points
+/// never snap onto an unrelated vertex.
+pub(crate) const CUT_PROJECTION_TOL_M: f64 = 0.002;
+
+/// Same miter-ratio cap as `markings::cutting_contour` (8x local allowance).
+const MAX_CUT_MITER_RATIO: f64 = 8.0;
+
+/// Maximum distance from sew-ring vertex `vertex` at which a cut-line-only grade point may
+/// still be projected onto that sew vertex: the mitered local seam allowance between `ring`
+/// (CCW in material coordinates) and `cut`, plus [`CUT_PROJECTION_TOL_M`] (2 mm).
+pub(crate) fn cut_projection_limit(ring: &[DVec2], vertex: usize, cut: &[DVec2]) -> f64 {
+    let n = ring.len();
+    if n < 3 || cut.len() < 3 {
+        return CUT_PROJECTION_TOL_M;
+    }
+    let prev = ring[(vertex + n - 1) % n];
+    let cur = ring[vertex];
+    let next = ring[(vertex + 1) % n];
+    let seg_allowance = |a: DVec2, b: DVec2| -> f64 {
+        let d = (b - a).normalize_or_zero();
+        let mid = (a + b) * 0.5;
+        let outward = DVec2::new(d.y, -d.x);
+        let hit = if d.length_squared() > 0.5 {
+            ray_hit(mid, outward, &[cut]).filter(|w| *w <= MAX_ALLOWANCE_M)
+        } else {
+            None
+        };
+        hit.unwrap_or_else(|| distance_to(mid, cut))
+            .min(MAX_ALLOWANCE_M)
+    };
+    let w_in = seg_allowance(prev, cur);
+    let w_out = seg_allowance(cur, next);
+    let d_in = (cur - prev).normalize_or_zero();
+    let d_out = (next - cur).normalize_or_zero();
+    let miter = if d_in.length_squared() > 0.5 && d_out.length_squared() > 0.5 {
+        let n_in = DVec2::new(d_in.y, -d_in.x);
+        let n_out = DVec2::new(d_out.y, -d_out.x);
+        let cos_half = ((1.0 + n_in.dot(n_out)) * 0.5).max(0.0).sqrt();
+        (1.0 / cos_half.max(1.0 / MAX_CUT_MITER_RATIO)).min(MAX_CUT_MITER_RATIO)
+    } else {
+        1.0
+    };
+    w_in.max(w_out) * miter + CUT_PROJECTION_TOL_M
+}
+
+fn rules_differ(a: i64, b: i64, rules: Option<&RuleTable>) -> bool {
+    if a == b {
+        return false;
+    }
+    let Some(table) = rules else {
+        return true;
+    };
+    match (table.rules.get(&a), table.rules.get(&b)) {
+        (Some(ga), Some(gb)) => {
+            ga.len() != gb.len() || ga.iter().zip(gb).any(|(da, db)| da.distance(*db) > 1e-6)
+        }
+        _ => true,
+    }
+}
+
+fn outline_grade_layer_priority(layer: u32) -> u8 {
+    match layer {
+        super::layer::SEW => 0,
+        super::layer::BOUNDARY => 2,
+        _ => 1,
+    }
+}
+
 /// One piece as panel geometry: the sew line as outline, allowances from the cut line,
 /// notches placed back on their boundaries, the grain from its line. Without a rule table,
 /// outline grade-rule points do not split curves.
@@ -739,41 +812,100 @@ pub fn convert_with_rules(piece: &Piece, rules: Option<&RuleTable>) -> Result<Co
     if outline.len() < 3 {
         return Err("The outline has fewer than three points".into());
     }
-    // Split at outline grade-rule points (layer 14 when a separate sew line exists, else
-    // layer 1) ONLY when a rule table is provided and the point's rule moves in at least one
-    // size. Without a `.rul` table, or when a rule has zero growth in all sizes, keep the
-    // piecewise cubic fit between turn points and record how many were ignored.
-    const GRADE_SPLIT_TOL_M: f64 = 0.05e-3;
+    // Split at outline grade-rule points ONLY when a rule table is provided and the point's
+    // rule moves in at least one size. Accept every non-notch, non-internal, non-cutout
+    // outline grade layer (matching `grading::dxf::attach`: sew layer 14, legacy layer 5,
+    // point layers 2/3/13, and layer 1 whenever it sits on the sew line within
+    // `GRADE_SPLIT_TOL_M`). If both layer 14 and layer 1 place a rule at the same sew
+    // vertex, layer 14 wins (emitting a note if the two rules differ). Only layer-1 points
+    // that lie off the sew line (`> GRADE_SPLIT_TOL_M`) enter `cut_only_candidates`; when
+    // no non-layer-1 outline grade rules exist, those candidates project onto the nearest
+    // sew vertex only within `cut_projection_limit` (mitered local allowance + 2 mm).
+    // Without a `.rul` table, or when a rule has zero growth in all sizes, keep the piecewise
+    // cubic fit between turn points and record how many were ignored.
+    let cut_outer: Vec<DVec2> = piece.cut.points.iter().map(|p| frame.map(*p)).collect();
     let orig_turns = turns.clone();
     let mut moving_grade_vertices = BTreeSet::new();
     let mut stationary_grade_vertices = BTreeSet::new();
-    for gp in &piece.grade_points {
-        let on_outline_layer = if piece.sew.is_some() {
-            gp.layer == super::layer::SEW
-        } else {
-            matches!(gp.layer, super::layer::BOUNDARY | super::layer::SEW)
-        };
-        if !on_outline_layer {
+    let mut sew_layer_rules: BTreeMap<usize, i64> = BTreeMap::new();
+    let mut outline_rules: BTreeMap<usize, i64> = BTreeMap::new();
+    let mut layer1_sew_conflicts = BTreeSet::new();
+    let mut has_non_layer1_outline_grade = false;
+    let mut cut_only_candidates: Vec<(DVec2, i64)> = vec![];
+    let mut grade_order: Vec<usize> = (0..piece.grade_points.len()).collect();
+    grade_order.sort_by_key(|&k| outline_grade_layer_priority(piece.grade_points[k].layer));
+    for k in grade_order {
+        let gp = &piece.grade_points[k];
+        if gp.is_notch() || matches!(gp.layer, super::layer::INTERNAL | super::layer::CUTOUTS) {
             continue;
         }
         let at = frame.map(gp.at);
-        if let Some((i, d)) = outline
+        let nearest = outline
             .iter()
             .enumerate()
             .map(|(i, p)| (i, p.distance(at)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let on_sew_ring = nearest.is_some_and(|(_, d)| d <= GRADE_SPLIT_TOL_M)
+            || distance_to(at, &outline) <= GRADE_SPLIT_TOL_M;
+        if let Some((i, d)) = nearest
             && d <= GRADE_SPLIT_TOL_M
         {
-            if orig_turns[i] {
-                continue;
-            }
-            if rules.is_some_and(|table| table.rule_moves(gp.rule)) {
-                turns[i] = true;
-                moving_grade_vertices.insert(i);
+            if gp.layer == super::layer::SEW {
+                has_non_layer1_outline_grade = true;
+                sew_layer_rules.entry(i).or_insert(gp.rule);
+                outline_rules.entry(i).or_insert(gp.rule);
+            } else if gp.layer == super::layer::BOUNDARY {
+                if let Some(&sew_rule) = sew_layer_rules.get(&i) {
+                    if rules_differ(sew_rule, gp.rule, rules) {
+                        layer1_sew_conflicts.insert(i);
+                    }
+                } else {
+                    outline_rules.entry(i).or_insert(gp.rule);
+                }
             } else {
-                stationary_grade_vertices.insert(i);
+                has_non_layer1_outline_grade = true;
+                outline_rules.entry(i).or_insert(gp.rule);
+            }
+        } else if on_sew_ring {
+            if gp.layer != super::layer::BOUNDARY {
+                has_non_layer1_outline_grade = true;
+            }
+        } else if piece.sew.is_some()
+            && (gp.layer == super::layer::BOUNDARY
+                || super::read::ring_distance(gp.at, &piece.cut.points) <= GRADE_SPLIT_TOL_M)
+        {
+            cut_only_candidates.push((at, gp.rule));
+        }
+    }
+    if !has_non_layer1_outline_grade && !cut_only_candidates.is_empty() {
+        for (at, rule) in cut_only_candidates {
+            if let Some((i, d)) = outline
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (i, p.distance(at)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                && d <= cut_projection_limit(&outline, i, &cut_outer)
+            {
+                outline_rules.entry(i).or_insert(rule);
             }
         }
+    }
+    for (&i, &rule) in &outline_rules {
+        if orig_turns[i] {
+            continue;
+        }
+        if rules.is_some_and(|table| table.rule_moves(rule)) {
+            turns[i] = true;
+            moving_grade_vertices.insert(i);
+        } else {
+            stationary_grade_vertices.insert(i);
+        }
+    }
+    if !layer1_sew_conflicts.is_empty() {
+        notes.push(format!(
+            "{} outline grade point(s) had different rules on layers 1 and 14; used layer 14",
+            layer1_sew_conflicts.len()
+        ));
     }
     let ignored_grade_points = stationary_grade_vertices
         .difference(&moving_grade_vertices)
@@ -831,7 +963,6 @@ pub fn convert_with_rules(piece: &Piece, rules: Option<&RuleTable>) -> Result<Co
     let outer = polygon.validate_geometry()?;
 
     // Holes: a cutout's sew line when it has one, else its cut line.
-    let cut_outer: Vec<DVec2> = piece.cut.points.iter().map(|p| frame.map(*p)).collect();
     let cutouts: Vec<Vec<DVec2>> = piece
         .cutouts
         .iter()
