@@ -819,3 +819,180 @@ fn superimpose_panel_follows_seam_onto_curved_target_internal_line_and_outer_edg
             .unwrap_or_else(|e| panic!("facing over={over}: solver rejected state: {e}"));
     }
 }
+
+#[test]
+fn superimpose_over_and_under_orient_front_and_back_partners_per_piece() {
+    // Unrotated front and back panels wrapped around a vertical axis (as presets and
+    // garment_spec place them: same local frame, so their triangle cross products point in
+    // opposite radial senses). Over must leave every point outside the cylinder within 0.5 mm
+    // of the requested margin, and Under inside within 0.5 mm, on both halves and for both
+    // centred and shifted axes.
+    let (w, h, r) = (0.5, 0.3, 0.16);
+    let y_top = 1.40;
+    let margin = 0.006;
+    let tol = 0.0005;
+
+    let mut template = GarmentTemplate::two_panel_demo();
+    template.version = 2;
+    template.panels = vec![
+        panel("front", w, h, Placement::default(), vec![]),
+        panel("back", w, h, Placement::default(), vec![]),
+    ];
+    template.seams.clear();
+    let garment = template.compile().unwrap();
+    let uv = &garment.mesh.uv;
+    let mut x = garment.initial_state.x.clone();
+    for (k, p) in garment.panels.iter().enumerate() {
+        let zs = if k == 0 { 1.0 } else { -1.0 };
+        for v in p.vertices.clone() {
+            let phi = (uv[v].x - w / 2.) / r;
+            x[v] = DVec3::new(r * phi.sin(), y_top - uv[v].y, zs * r * phi.cos());
+        }
+    }
+    let tris: Vec<[usize; 3]> = garment.mesh.triangles.iter().map(|t| t.vertices).collect();
+
+    for (label, axis) in [
+        ("axis at centre", DVec3::new(0., 1.0, 0.)),
+        ("axis 0.1 m behind centre", DVec3::new(0., 1.0, -0.10)),
+    ] {
+        for (side, zs) in [("near front", 1.0), ("near back", -1.0)] {
+            let moved: Vec<DVec3> = (0..9)
+                .map(|k| {
+                    let phi = -0.3 + 0.3 * (k % 3) as f64;
+                    let y = 1.20 + 0.025 * (k / 3) as f64;
+                    let rr = r + 0.01;
+                    DVec3::new(rr * phi.sin(), y, zs * rr * phi.cos())
+                })
+                .collect();
+            for over in [true, false] {
+                let laid = transfer::superimpose_positions(&moved, &x, &tris, axis, over, margin);
+                let expected = if over { margin } else { -margin };
+                let (lo, hi) = laid
+                    .iter()
+                    .map(|p| DVec3::new(p.x, 0., p.z).length() - r)
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), d| {
+                        (l.min(d), h.max(d))
+                    });
+                for (idx, p) in laid.iter().enumerate() {
+                    let radial_offset = DVec3::new(p.x, 0., p.z).length() - r;
+                    assert!(
+                        (radial_offset - expected).abs() <= tol,
+                        "{label}, {side}, over={over}, v={idx}: radial offset {:.2} mm (range {:.2}..{:.2} mm) differs from expected {:.2} mm by more than {:.2} mm",
+                        radial_offset * 1e3,
+                        lo * 1e3,
+                        hi * 1e3,
+                        expected * 1e3,
+                        tol * 1e3,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn superimpose_panel_preserves_tubular_cuff_on_ring_seam() {
+    use std::collections::BTreeSet;
+
+    let (w, h_sleeve, h_cuff) = (0.30, 0.25, 0.08);
+    let span = std::f64::consts::TAU * 0.97;
+    let r = w / span;
+    // Arm cylinder 30 cm to the side of the body axis.
+    let centre = DVec3::new(0.30, 0., 0.);
+    let axis = DVec3::new(0., 1.0, 0.);
+    let y_top = 1.30;
+    let margin = 0.006;
+
+    let mut template = GarmentTemplate::two_panel_demo();
+    template.version = 2;
+    template.panels = vec![
+        panel("sleeve", w, h_sleeve, Placement::default(), vec![]),
+        panel("cuff", w, h_cuff, Placement::default(), vec![]),
+    ];
+    template.seams = vec![seam("cuff-attach", "sleeve", "bottom", "cuff", "top")];
+    let garment = template.compile().unwrap();
+    let (sleeve, cuff) = (&garment.panels[0], &garment.panels[1]);
+    let uv = &garment.mesh.uv;
+    let mut x = garment.initial_state.x.clone();
+    let wrap = |u: DVec2, top: f64, radius: f64| {
+        let theta = u.x / w * span;
+        DVec3::new(
+            centre.x + radius * theta.sin(),
+            top - u.y,
+            centre.z + radius * theta.cos(),
+        )
+    };
+    for v in sleeve.vertices.clone() {
+        x[v] = wrap(uv[v], y_top, r);
+    }
+    // The cuff starts as a tube 2 cm below the sleeve hem.
+    for v in cuff.vertices.clone() {
+        x[v] = wrap(uv[v], y_top - h_sleeve - 0.02, r);
+    }
+    let cuff_tris: Vec<[usize; 3]> = garment.mesh.triangles[cuff.triangles.clone()]
+        .iter()
+        .map(|t| t.vertices)
+        .collect();
+    let partners: BTreeSet<&str> = ["sleeve"].into_iter().collect();
+
+    for over in [true, false] {
+        let laid = transfer::superimpose_panel(
+            &template, &garment, &x, "cuff", &partners, axis, over, margin,
+        )
+        .unwrap();
+        let mut x2 = x.clone();
+        for (v, p) in cuff.vertices.clone().zip(&laid) {
+            x2[v] = *p;
+        }
+        let mut worst_edge_strain = 0.0_f64;
+        let mut min_area_ratio = f64::INFINITY;
+        for t in &cuff_tris {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                let rest = uv[a].distance(uv[b]);
+                let now = x2[a].distance(x2[b]);
+                worst_edge_strain = worst_edge_strain.max((now / rest - 1.).abs());
+            }
+            let rest_area = 0.5 * (uv[t[1]] - uv[t[0]]).perp_dot(uv[t[2]] - uv[t[0]]).abs();
+            let now_area = 0.5 * (x2[t[1]] - x2[t[0]]).cross(x2[t[2]] - x2[t[0]]).length();
+            min_area_ratio = min_area_ratio.min(now_area / rest_area);
+        }
+        let max_seam_gap = garment.seams[0]
+            .probes
+            .iter()
+            .map(|p| p.gap(&x2).length())
+            .fold(0.0_f64, f64::max);
+
+        let mut state = garment.initial_state.clone();
+        state.x = x2;
+        VbdSolver::new(Arc::new(garment.clone()), None, &state).unwrap_or_else(|e| {
+            panic!(
+                "cuff over={over}: VbdSolver::new rejected start state: {e} (worst edge strain {:.1} %, min area ratio {:.3}, seam gap {:.1} mm)",
+                worst_edge_strain * 100.,
+                min_area_ratio,
+                max_seam_gap * 1e3,
+            )
+        });
+        assert!(
+            worst_edge_strain <= 0.50,
+            "cuff over={over}: worst edge strain {:.1} % exceeds 50 % (min area ratio {:.3}, seam gap {:.1} mm)",
+            worst_edge_strain * 100.,
+            min_area_ratio,
+            max_seam_gap * 1e3,
+        );
+        assert!(
+            min_area_ratio >= 0.5,
+            "cuff over={over}: min triangle area ratio {:.3} < 0.5 (worst edge strain {:.1} %, seam gap {:.1} mm)",
+            min_area_ratio,
+            worst_edge_strain * 100.,
+            max_seam_gap * 1e3,
+        );
+        assert!(
+            max_seam_gap <= 0.025,
+            "cuff over={over}: max seam gap {:.1} mm > 25 mm (worst edge strain {:.1} %, min area ratio {:.3})",
+            max_seam_gap * 1e3,
+            worst_edge_strain * 100.,
+            min_area_ratio,
+        );
+    }
+}

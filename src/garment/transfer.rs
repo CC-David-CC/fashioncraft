@@ -101,13 +101,25 @@ pub(crate) fn closest_on_triangle(q: DVec3, [a, b, c]: [DVec3; 3]) -> DVec3 {
         .unwrap()
 }
 
-/// Consistent outward sign (`+1` or `-1`) for the triangle cross products of `target_triangles`
-/// relative to the vertical axis through `axis`. Falls back to `-1` (ClothCraft's `(u, -v, 0)`
-/// front-face convention) when `axis` lies in the surface's plane or the surface is horizontal.
-fn surface_outward_sign(target_x: &[DVec3], target_triangles: &[[usize; 3]], axis: DVec3) -> f64 {
+/// Maximum seam-correspondence residual (in metres) allowed for the rigid rest-UV placement in
+/// `superimpose_panel`. Measured values:
+/// - #42 curved-bodice 3-side U-pocket (10 × 12 cm on R = 0.20 m): 4.12 mm (`0.004117 m`)
+/// - #42 curved-bodice single straight outer-edge facing (on R = 0.20 m): 0.00 mm (`0.000000 m`)
+/// - Tubular sleeve cuff (30 cm ring seam on R = 0.049 m): 157.26 mm (`0.157261 m`)
+///
+/// `0.025 m` (25 mm) sits at the geometric mean (`sqrt(4.12 × 157.26) ≈ 25.4 mm`), roughly 6×
+/// above the curved-pocket residual (leaving headroom for larger patches on torso curvature) and
+/// 6× below the cuff ring-seam residual. Above this threshold a flat rigid placement cannot follow
+/// the 3D seam (e.g. ring seams on cuffs, waistbands, or collars), so `superimpose_panel` falls
+/// back to projecting the piece's current 3D positions onto the target surface.
+const MAX_RIGID_SEAM_RESIDUAL_M: f64 = 0.025;
+
+/// Consistent outward sign (`Some(+1.0)` or `Some(-1.0)`) voted by a single piece's triangles
+/// relative to the vertical axis through `axis`, or `None` when the vote is inconclusive.
+fn piece_outward_sign(target_x: &[DVec3], triangles: &[[usize; 3]], axis: DVec3) -> Option<f64> {
     let mut vote = 0.0;
     let mut weight = 0.0;
-    for t in target_triangles {
+    for t in triangles {
         let [a, b, c] = t.map(|i| target_x[i]);
         let cross = (b - a).cross(c - a);
         let centre = (a + b + c) / 3.0;
@@ -117,30 +129,98 @@ fn surface_outward_sign(target_x: &[DVec3], target_triangles: &[[usize; 3]], axi
         weight += cross.length() * away.length();
     }
     if weight > 0.0 && vote.abs() > 1e-6 * weight {
-        if vote >= 0.0 { 1.0 } else { -1.0 }
+        Some(if vote >= 0.0 { 1.0 } else { -1.0 })
     } else {
-        -1.0
+        None
+    }
+}
+
+/// Per-triangle outward sign (`Some(+1.0)`, `Some(-1.0)`, or `None` for per-point fallback),
+/// voted independently over each connected piece in `target_triangles`.
+fn surface_outward_signs(
+    target_x: &[DVec3],
+    target_triangles: &[[usize; 3]],
+    axis: DVec3,
+) -> Vec<Option<f64>> {
+    if target_triangles.is_empty() {
+        return Vec::new();
+    }
+    let mut parent: Vec<usize> = (0..target_x.len()).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for t in target_triangles {
+        let r0 = find(&mut parent, t[0]);
+        for &v in &t[1..] {
+            let rv = find(&mut parent, v);
+            if rv != r0 {
+                parent[rv] = r0;
+            }
+        }
+    }
+    let mut votes: std::collections::HashMap<usize, (f64, f64)> = std::collections::HashMap::new();
+    for t in target_triangles {
+        let root = find(&mut parent, t[0]);
+        let [a, b, c] = t.map(|i| target_x[i]);
+        let cross = (b - a).cross(c - a);
+        let centre = (a + b + c) / 3.0;
+        let mut away = centre - axis;
+        away.y = 0.0;
+        let entry = votes.entry(root).or_insert((0.0, 0.0));
+        entry.0 += cross.dot(away);
+        entry.1 += cross.length() * away.length();
+    }
+    target_triangles
+        .iter()
+        .map(|t| {
+            let root = find(&mut parent, t[0]);
+            let (vote, weight) = votes[&root];
+            if weight > 0.0 && vote.abs() > 1e-6 * weight {
+                Some(if vote >= 0.0 { 1.0 } else { -1.0 })
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Orient a raw face normal or cross vector outward: use the piece's voted sign when conclusive,
+/// or fall back to the per-point rule (away from the vertical axis through `axis`) otherwise.
+fn orient_outward(v: DVec3, point: DVec3, sign: Option<f64>, axis: DVec3) -> DVec3 {
+    match sign {
+        Some(s) => v * s,
+        None => {
+            let mut away = point - axis;
+            away.y = 0.0;
+            if v.dot(away) < 0.0 { -v } else { v }
+        }
     }
 }
 
 /// Closest point on `target_triangles` to `q`, together with its squared distance and outward unit
-/// normal oriented by `outward_sign`.
+/// normal oriented by the winning triangle's piece sign (falling back to away-from-`axis`).
 fn closest_on_surface(
     q: DVec3,
     target_x: &[DVec3],
     target_triangles: &[[usize; 3]],
-    outward_sign: f64,
+    outward_signs: &[Option<f64>],
+    axis: DVec3,
 ) -> (f64, DVec3, DVec3) {
     let mut best = (f64::INFINITY, q, DVec3::Z);
-    for t in target_triangles {
+    for (idx, t) in target_triangles.iter().enumerate() {
         let corners = t.map(|i| target_x[i]);
         let p = closest_on_triangle(q, corners);
         let d = p.distance_squared(q);
         if d < best.0 {
-            let normal = (corners[1] - corners[0])
+            let raw_n = (corners[1] - corners[0])
                 .cross(corners[2] - corners[0])
-                .normalize_or_zero()
-                * outward_sign;
+                .normalize_or_zero();
+            let p_plane = q - raw_n * (q - p).dot(raw_n);
+            let normal = orient_outward(raw_n, p_plane, outward_signs[idx], axis);
             best = (d, p, normal);
         }
     }
@@ -153,9 +233,11 @@ fn tangential_offset(
     q: DVec3,
     target_x: &[DVec3],
     target_triangles: &[[usize; 3]],
-    outward_sign: f64,
+    outward_signs: &[Option<f64>],
+    axis: DVec3,
 ) -> f64 {
-    let (_, closest, normal) = closest_on_surface(q, target_x, target_triangles, outward_sign);
+    let (_, closest, normal) =
+        closest_on_surface(q, target_x, target_triangles, outward_signs, axis);
     let diff = q - closest;
     (diff - normal * diff.dot(normal)).length()
 }
@@ -206,7 +288,8 @@ fn project_onto_surface(
     points: &[DVec3],
     target_x: &[DVec3],
     target_triangles: &[[usize; 3]],
-    outward_sign: f64,
+    outward_signs: &[Option<f64>],
+    axis: DVec3,
     over: bool,
     offset: f64,
 ) -> Vec<DVec3> {
@@ -216,17 +299,25 @@ fn project_onto_surface(
         .map(|&q| {
             // Two surface-plane passes snap curved-crease projections onto the landed face while
             // keeping points past a boundary edge spaced out instead of piling up on the edge.
-            let (_, closest1, n1) = closest_on_surface(q, target_x, target_triangles, outward_sign);
+            let (_, closest1, n1) =
+                closest_on_surface(q, target_x, target_triangles, outward_signs, axis);
             let p1 = q - n1 * (q - closest1).dot(n1);
+            // When `p1` lies past a target boundary edge (far from `closest1`), keep the single
+            // plane projection (as in `e8b0769`) instead of chaining passes across tilted
+            // boundary facets, which drifts points tangentially past the edge.
+            if p1.distance(closest1) > offset.max(1e-3) {
+                return p1 + n1 * (sign * offset);
+            }
             let (_, closest2, n2) =
-                closest_on_surface(p1, target_x, target_triangles, outward_sign);
+                closest_on_surface(p1, target_x, target_triangles, outward_signs, axis);
             let p2 = p1 - n2 * (p1 - closest2).dot(n2);
             let mut r = p2 + n2 * (sign * offset);
             // Fixed-point refinement for concave-side facet creases (e.g. Under on a convex curve):
             // if the offset point crossed onto a closer neighbour facet, re-offset from that facet
             // so the margin is respected against the whole surface and repeating is idempotent.
             for _ in 0..3 {
-                let (_, c_r, n_r) = closest_on_surface(r, target_x, target_triangles, outward_sign);
+                let (_, c_r, n_r) =
+                    closest_on_surface(r, target_x, target_triangles, outward_signs, axis);
                 let p_r = r - n_r * (r - c_r).dot(n_r);
                 let next = p_r + n_r * (sign * offset);
                 if next.distance(r) <= 1e-13 {
@@ -243,7 +334,8 @@ fn project_onto_surface(
 /// `target` surface (positions `target_x`, triangles `target_triangles` indexing them), first
 /// bring it rigidly onto the nearest zone of `target`, aligned with `target`'s local surface
 /// normal, and then lay each vertex onto `target`'s surface at `offset` along the outward normal
-/// (away from the vertical axis through `axis`) when `over`, inwards otherwise.
+/// (away from the vertical axis through `axis`) when `over`, inwards otherwise. For facings,
+/// linings, cuffs and collars that are sewn to the target and should start on it, not through it.
 pub fn superimpose_positions(
     moved: &[DVec3],
     target_x: &[DVec3],
@@ -255,13 +347,37 @@ pub fn superimpose_positions(
     if target_triangles.is_empty() || moved.is_empty() {
         return moved.to_vec();
     }
-    let outward_sign = surface_outward_sign(target_x, target_triangles, axis);
+    let outward_signs = surface_outward_signs(target_x, target_triangles, axis);
+    superimpose_positions_with_signs(
+        moved,
+        target_x,
+        target_triangles,
+        &outward_signs,
+        axis,
+        over,
+        offset,
+    )
+}
+
+fn superimpose_positions_with_signs(
+    moved: &[DVec3],
+    target_x: &[DVec3],
+    target_triangles: &[[usize; 3]],
+    outward_signs: &[Option<f64>],
+    axis: DVec3,
+    over: bool,
+    offset: f64,
+) -> Vec<DVec3> {
+    if target_triangles.is_empty() || moved.is_empty() {
+        return moved.to_vec();
+    }
     let centre = moved.iter().copied().sum::<DVec3>() / moved.len() as f64;
     let off_count = moved
         .iter()
-        .filter(|&&q| tangential_offset(q, target_x, target_triangles, outward_sign) > 1e-3)
+        .filter(|&&q| tangential_offset(q, target_x, target_triangles, outward_signs, axis) > 1e-3)
         .count();
-    let (_, p_near, n_near) = closest_on_surface(centre, target_x, target_triangles, outward_sign);
+    let (_, p_near, n_near) =
+        closest_on_surface(centre, target_x, target_triangles, outward_signs, axis);
     let centre_tang = {
         let d = centre - p_near;
         (d - n_near * d.dot(n_near)).length()
@@ -307,7 +423,7 @@ pub fn superimpose_positions(
         let inward_step = half_extent.min(max_inward);
         let anchor_raw = p_near + tang_in * inward_step;
         let (_, mut anchor, n_anchor) =
-            closest_on_surface(anchor_raw, target_x, target_triangles, outward_sign);
+            closest_on_surface(anchor_raw, target_x, target_triangles, outward_signs, axis);
         let rot = align(n_anchor);
         let mut placed: Vec<DVec3> = moved.iter().map(|&q| anchor + rot * (q - centre)).collect();
         // If any rotated corner of `moved` still overhangs a target boundary edge, nudge the
@@ -319,7 +435,7 @@ pub fn superimpose_positions(
             let mut worst_len = 0.0;
             for &q in &placed {
                 let (_, closest, n) =
-                    closest_on_surface(q, target_x, target_triangles, outward_sign);
+                    closest_on_surface(q, target_x, target_triangles, outward_signs, axis);
                 let diff = closest - q;
                 let tang = diff - n * diff.dot(n);
                 let len = tang.length();
@@ -335,7 +451,8 @@ pub fn superimpose_positions(
                 anchor + worst_shift,
                 target_x,
                 target_triangles,
-                outward_sign,
+                outward_signs,
+                axis,
             );
             let next_rot = align(next_n);
             let next_placed: Vec<DVec3> = moved
@@ -344,7 +461,7 @@ pub fn superimpose_positions(
                 .collect();
             let next_worst = next_placed
                 .iter()
-                .map(|&q| tangential_offset(q, target_x, target_triangles, outward_sign))
+                .map(|&q| tangential_offset(q, target_x, target_triangles, outward_signs, axis))
                 .fold(0.0_f64, f64::max);
             if next_worst + 1e-9 < worst_len {
                 anchor = next_anchor;
@@ -362,19 +479,25 @@ pub fn superimpose_positions(
         &brought,
         target_x,
         target_triangles,
-        outward_sign,
+        outward_signs,
+        axis,
         over,
         offset,
     )
 }
 
 /// Lay piece `panel` over (`over = true`) or under (`over = false`) its `partners` in `garment`
-/// at their current 3D positions `x`, `offset` metres clear of the target surface. When active
-/// seams join `panel` to `partners`, the piece is first brought rigidly to `partners` along those
-/// seam correspondences (from its rest material coordinates `garment.mesh.uv`, so placement is
-/// independent of where `panel` started and repeating is bit-identical); otherwise it falls back
-/// to bringing `panel` toward the nearest zone of `partners`. Returns `None` if `panel` or
-/// `partners` have no geometry.
+/// at their current 3D positions `x`, `offset` metres clear of the target surface. For facings,
+/// linings, cuffs and collars that are sewn to the target and should start on it, not through it.
+///
+/// When active seams join `panel` to `partners`, a rigid placement from rest material coordinates
+/// `garment.mesh.uv` along those seam correspondences is used whenever every seam correspondence
+/// lands within `MAX_RIGID_SEAM_RESIDUAL_M` of its partner point (so placement is independent of
+/// where `panel` started and repeating is bit-identical). When the rigid fit cannot follow the 3D
+/// seam (for example ring seams on cuffs, waistbands, or collars), the piece's current 3D shape is
+/// preserved by projecting its current vertices directly onto the target surface. Without active
+/// seams, it falls back to `superimpose_positions`. Returns `None` if `panel` or `partners` have
+/// no geometry.
 #[allow(clippy::too_many_arguments)]
 pub fn superimpose_panel(
     template: &super::GarmentTemplate,
@@ -387,17 +510,25 @@ pub fn superimpose_panel(
     offset: f64,
 ) -> Option<Vec<DVec3>> {
     let moved = garment.panels.iter().find(|p| p.id == panel)?;
-    let target_triangles: Vec<[usize; 3]> = garment
+    let mut target_triangles: Vec<[usize; 3]> = Vec::new();
+    let mut outward_signs: Vec<Option<f64>> = Vec::new();
+    for p in garment
         .panels
         .iter()
         .filter(|p| partners.contains(p.id.as_str()))
-        .flat_map(|p| garment.mesh.triangles[p.triangles.clone()].iter())
-        .map(|t| t.vertices)
-        .collect();
+    {
+        let start = target_triangles.len();
+        target_triangles.extend(
+            garment.mesh.triangles[p.triangles.clone()]
+                .iter()
+                .map(|t| t.vertices),
+        );
+        let sign = piece_outward_sign(x, &target_triangles[start..], axis);
+        outward_signs.resize(target_triangles.len(), sign);
+    }
     if target_triangles.is_empty() {
         return None;
     }
-    let outward_sign = surface_outward_sign(x, &target_triangles, axis);
     let partner_ranges: Vec<&super::template::PanelRange> = garment
         .panels
         .iter()
@@ -444,21 +575,40 @@ pub fn superimpose_panel(
     }
 
     let moved_uv = &garment.mesh.uv[moved.vertices.clone()];
-    if let Some(brought) = align_uv_to_seam(moved_uv, &pairs, x, &target_triangles, outward_sign) {
+    if pairs.len() >= 2 {
+        if let Some((brought, max_residual)) =
+            align_uv_to_seam(moved_uv, &pairs, x, &target_triangles, &outward_signs, axis)
+            && max_residual <= MAX_RIGID_SEAM_RESIDUAL_M
+        {
+            return Some(project_onto_surface(
+                &brought,
+                x,
+                &target_triangles,
+                &outward_signs,
+                axis,
+                over,
+                offset,
+            ));
+        }
+        // Rigid planar placement did not fit the 3D seam (e.g. a ring seam on a cuff, waistband,
+        // or collar): preserve the piece's current 3D shape by projecting directly onto the
+        // target surface (the pre-rigid per-vertex path).
         return Some(project_onto_surface(
-            &brought,
+            &x[moved.vertices.clone()],
             x,
             &target_triangles,
-            outward_sign,
+            &outward_signs,
+            axis,
             over,
             offset,
         ));
     }
 
-    Some(superimpose_positions(
+    Some(superimpose_positions_with_signs(
         &x[moved.vertices.clone()],
         x,
         &target_triangles,
+        &outward_signs,
         axis,
         over,
         offset,
@@ -466,16 +616,18 @@ pub fn superimpose_panel(
 }
 
 /// Rigidly embed a piece's rest 2D coordinates `moved_uv` into 3D space along seam correspondences
-/// `(u_k, p_k, partner_verts_k)` on `target_triangles`. Uses the exact 2D-to-3D polar factor when
-/// the seam points span 2D, and a local tangent frame oriented into `target`'s interior when the
-/// seam is a single straight line.
+/// `(u_k, p_k, partner_verts_k)` on `target_triangles`, returning the placed vertices and the
+/// maximum seam-correspondence residual `max_k ||place(u_k) - p_k||` in metres. Uses the exact
+/// 2D-to-3D polar factor when the seam points span 2D, and a local tangent frame oriented into
+/// `target`'s interior when the seam is a single straight line.
 fn align_uv_to_seam(
     moved_uv: &[glam::DVec2],
     pairs: &[(glam::DVec2, DVec3, [usize; 2])],
     target_x: &[DVec3],
     target_triangles: &[[usize; 3]],
-    outward_sign: f64,
-) -> Option<Vec<DVec3>> {
+    outward_signs: &[Option<f64>],
+    axis: DVec3,
+) -> Option<(Vec<DVec3>, f64)> {
     if pairs.len() < 2 || moved_uv.is_empty() {
         return None;
     }
@@ -514,15 +666,15 @@ fn align_uv_to_seam(
         if w1 != DVec3::ZERO && w2 != DVec3::ZERO {
             let e1 = w1 * v1.x + w2 * v2.x;
             let e2 = w1 * v1.y + w2 * v2.y;
-            return Some(
-                moved_uv
-                    .iter()
-                    .map(|&u| {
-                        let d = u - c_u;
-                        c_p + e1 * d.x + e2 * d.y
-                    })
-                    .collect(),
-            );
+            let place = |u: glam::DVec2| {
+                let d = u - c_u;
+                c_p + e1 * d.x + e2 * d.y
+            };
+            let max_residual = pairs
+                .iter()
+                .map(|(u, p, _)| place(*u).distance(*p))
+                .fold(0.0_f64, f64::max);
+            return Some((moved_uv.iter().map(|&u| place(u)).collect(), max_residual));
         }
     }
 
@@ -539,18 +691,21 @@ fn align_uv_to_seam(
 
     let mut n_seam = DVec3::ZERO;
     let mut adj_tris: Vec<(DVec3, f64)> = Vec::new();
-    for t in target_triangles {
+    for (tri_idx, t) in target_triangles.iter().enumerate() {
         if t.iter().any(|v| seam_verts.contains(v)) {
             let [a, b, c] = t.map(|i| target_x[i]);
-            let cross = (b - a).cross(c - a) * outward_sign;
+            let tri_c = (a + b + c) / 3.0;
+            let raw_cross = (b - a).cross(c - a);
+            let cross = orient_outward(raw_cross, tri_c, outward_signs[tri_idx], axis);
             let area = 0.5 * cross.length();
             n_seam += cross;
-            adj_tris.push(((a + b + c) / 3.0, area));
+            adj_tris.push((tri_c, area));
         }
     }
     if n_seam.length_squared() <= 1e-24 {
         for &(_, p, _) in pairs {
-            let (_, _, n_loc) = closest_on_surface(p, target_x, target_triangles, outward_sign);
+            let (_, _, n_loc) =
+                closest_on_surface(p, target_x, target_triangles, outward_signs, axis);
             n_seam += n_loc;
         }
     }
@@ -587,15 +742,15 @@ fn align_uv_to_seam(
         }
     }
 
-    Some(
-        moved_uv
-            .iter()
-            .map(|&u| {
-                let d = u - c_u;
-                c_p + along * d.dot(u_dir) + across * d.dot(side_2d)
-            })
-            .collect(),
-    )
+    let place = |u: glam::DVec2| {
+        let d = u - c_u;
+        c_p + along * d.dot(u_dir) + across * d.dot(side_2d)
+    };
+    let max_residual = pairs
+        .iter()
+        .map(|(u, p, _)| place(*u).distance(*p))
+        .fold(0.0_f64, f64::max);
+    Some((moved_uv.iter().map(|&u| place(u)).collect(), max_residual))
 }
 
 /// Fold arrangement: the part of `panel` on one side of the straight line through its
@@ -1047,4 +1202,43 @@ pub fn superimpose_side(
     };
 
     Ok(moved.vertices.clone().zip(placed).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inconclusive_piece_vote_falls_back_to_per_point_away_from_axis() {
+        // One connected mesh of two vertical triangles sharing an edge whose opposite windings
+        // cancel the piece-wide vote (vote == 0). The fallback must still orient each face away
+        // from the vertical axis through `axis` point by point.
+        let x = [
+            DVec3::new(0.0, 0.0, 0.2),
+            DVec3::new(0.2, 0.0, 0.2),
+            DVec3::new(0.0, 0.2, 0.2),
+            DVec3::new(-0.2, 0.0, 0.2),
+        ];
+        // Triangle 0 cross points +z; triangle 1 shares edge (0, 2) with reversed winding (-z).
+        let tris = [[0, 1, 2], [0, 3, 2]];
+        let axis = DVec3::new(0.0, 0.1, 0.0);
+        assert_eq!(piece_outward_sign(&x, &tris, axis), None);
+        assert_eq!(surface_outward_signs(&x, &tris, axis), vec![None, None]);
+
+        let moved = [DVec3::new(0.05, 0.05, 0.22), DVec3::new(-0.05, 0.05, 0.22)];
+        let over = superimpose_positions(&moved, &x, &tris, axis, true, 0.006);
+        let under = superimpose_positions(&moved, &x, &tris, axis, false, 0.006);
+        for p in &over {
+            assert!(
+                (p.z - 0.206).abs() < 1e-12,
+                "over expected z=0.206, got {p}"
+            );
+        }
+        for p in &under {
+            assert!(
+                (p.z - 0.194).abs() < 1e-12,
+                "under expected z=0.194, got {p}"
+            );
+        }
+    }
 }
