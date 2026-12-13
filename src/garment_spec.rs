@@ -3774,14 +3774,6 @@ fn into_template(
         if p.id.starts_with("waistband") || p.id == "belt" {
             t.strengthened_panels.insert(p.id.clone());
         }
-        // A tailored coat's lapels and upper collar are interfaced (fused or canvassed), much
-        // stiffer than its shell: they hold the shape they were pressed to rather than flap
-        // with the coat. Cut from the shell's cloth alone, a cotton trench's lapel points and
-        // collar corners were still swinging at 20 to 30 cm/s after 2.2 s and its V-notch
-        // mouths ranged 3 to 59 mm over seeded 1e-9 to 1e-6 m perturbations of the start.
-        if p.id.starts_with("lapel-") || p.id == "collar-upper" {
-            t.strengthened_panels.insert(p.id.clone());
-        }
     }
     t.tacks = d
         .tacks

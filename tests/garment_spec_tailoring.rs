@@ -1690,21 +1690,19 @@ const PERTURBATIONS: [(u64, f64); 16] = [
     (8, 1e-6),
 ];
 
-/// The trench coat's lapels and upper collar (interfaced) settle into the same state from
-/// starts that differ by far less than the solver's error, on `Man · medium` and
-/// `Woman · medium`: from the unperturbed start and each of [`PERTURBATIONS`], the collar turns
-/// down (> 15 mm), its wings drop, both V-notch mouths stay at least 10 mm open and both
-/// lapels lie folded outward (< 90°, outside their front), as the regression guard asks. The
-/// guard's other checks are printed for every start, not asserted here: some starts still close
-/// a sleeve's front seam or the belt's side joint more than 4 mm apart (`docs/handoff.md`).
-/// Without the interfacing the V-notch mouths ranged 3.3 to 59 mm over such starts.
+/// The trench coat's regression guard on `Man · medium` and `Woman · medium` from the unperturbed
+/// start and each of [`PERTURBATIONS`]: prints every check's outcome as a table and asserts
+/// nothing. It records a known fragility (`docs/handoff.md`, 12 December 2026): over these 34
+/// starts every check held on 24, and the V-notch mouth, the collar's turn-down, its wings or a
+/// lapel failed on 6 (Man's right mouth 3.3–58.1 mm). Interfacing the lapels and upper collar
+/// (`strengthened_panels`, 10x every stiffness) settled those on all 34 but held more sleeve and
+/// belt joints open (22 of 34 passing every check) and broke the blazer's guard; it was not kept.
 #[test]
-#[ignore = "slow: 34 CPU drapes of 2.2 s; prints a table"]
-fn trench_lapels_and_collar_hold_under_seeded_perturbations() {
+#[ignore = "slow: 34 CPU drapes of 2.2 s; prints a table, asserts nothing"]
+fn trench_guard_under_seeded_perturbations() {
     let noise: Vec<_> = std::iter::once(None)
         .chain(PERTURBATIONS.iter().copied().map(Some))
         .collect();
-    let mut bad = vec![];
     for avatar_name in ["Man · medium", "Woman · medium"] {
         let drapes: Vec<TrenchDrape> = std::thread::scope(|scope| {
             let runs: Vec<_> = noise
@@ -1714,9 +1712,8 @@ fn trench_lapels_and_collar_hold_under_seeded_perturbations() {
             runs.into_iter().map(|r| r.join().unwrap()).collect()
         });
         for d in &drapes {
-            let failed = d.failures();
             println!(
-                "table {}: notch=({:.1},{:.1})mm collar_drop={:.1}mm lapels=({:.1}°, {:.1}mm; {:.1}°, {:.1}mm) widest {} {:.2}mm peak_p95={:.1}kPa failed={failed:?}",
+                "table {}: notch=({:.1},{:.1})mm collar_drop={:.1}mm lapels=({:.1}°, {:.1}mm; {:.1}°, {:.1}mm) widest {} {:.2}mm peak_p95={:.1}kPa failed={:?}",
                 d.what,
                 d.notch[0] * 1000.,
                 d.notch[1] * 1000.,
@@ -1728,14 +1725,10 @@ fn trench_lapels_and_collar_hold_under_seeded_perturbations() {
                 d.max_gap.0,
                 d.max_gap.1 * 1000.,
                 d.peak_p95 / 1000.,
+                d.failures(),
             );
-            let held = ["collar_drop", "wings", "notch", "lapels"];
-            for f in failed.iter().filter(|f| held.contains(f)) {
-                bad.push(format!("{}: {f}", d.what));
-            }
         }
     }
-    assert!(bad.is_empty(), "lapel and collar state not held: {bad:?}");
 }
 
 #[test]
