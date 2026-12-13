@@ -23,6 +23,15 @@ The [CPU solver laboratory](docs/solver-lab.md) now has opt-in XPBD and finite-s
 4. Keep editable panel/boundary IDs and material coordinates stable. Rebuild every dependent cache after topology changes. Never derive rest shape from a drape.
 5. Leave a small reproducible example, relevant checks, and a precise handoff. Report failures as well as improvements.
 
+## New in v0.2.8
+
+A fix release with no new tools: Delete for seams and 2D internal lines, per-piece appearance,
+decorative zipper label and free-sewing corner snap (GitHub #43, #44, #48, #55, #56); production
+pattern output for darts, fold, 1:1 print size and box pleats (#65); and DXF-AAMA/ASTM import from
+real pattern CAD with grade rules ([DXF](docs/dxf-aama-astm.md), [grading](docs/grading.md)).
+Superimpose is unchanged from v0.2.7 (#42 moves to v0.2.9). See the [handoff](docs/handoff.md) for
+each front's checks and limits, including the Linux x86 trench drape difference.
+
 ## New in v0.2.7
 
 The unified v0.2.7 integration (`feature/v0.2.7-unified`) adds: the release manifest and updater
