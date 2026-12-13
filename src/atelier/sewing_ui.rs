@@ -306,6 +306,7 @@ impl Atelier {
         if !matches!(self.authoring.tool, Tool::Edit | Tool::Sew)
             || self.quick.blocked
             || self.authoring.radial.blocked
+            || self.authoring.selection.board_menu_blocked
         {
             return;
         }

@@ -2795,7 +2795,10 @@ impl Atelier {
             self.smoke_target("box_points", bounds.left_top());
             self.smoke_target("selection_end", bounds.right_bottom());
         }
-        if self.authoring.radial.blocked || self.quick.blocked {
+        if self.authoring.radial.blocked
+            || self.quick.blocked
+            || self.authoring.selection.board_menu_blocked
+        {
             self.paint_board(ui, rect, &response);
             return;
         }
@@ -2808,6 +2811,10 @@ impl Atelier {
             && self.authoring.drag.is_none()
             && let Some(at) = response.interact_pointer_pos()
         {
+            if self.try_open_board_selection_menu(ui.ctx(), rect, at) {
+                self.paint_board(ui, rect, &response);
+                return;
+            }
             self.authoring.radial.open(ui.ctx(), at);
             self.paint_board(ui, rect, &response);
             return;
@@ -3039,7 +3046,7 @@ impl Atelier {
     }
     /// Why a point cannot be removed right now: the affordance is disabled rather
     /// than offering an edit the command layer would refuse.
-    fn delete_blocked(&self, panel: &str, k: usize) -> Option<String> {
+    pub(super) fn delete_blocked(&self, panel: &str, k: usize) -> Option<String> {
         let Some(poly) = self
             .project
             .template
@@ -3349,7 +3356,7 @@ impl Atelier {
         self.edit(Command::Shape { panel, polygon });
     }
     /// Whether a contour point still exists, so stale references never edit.
-    fn point_exists(&self, panel: &str, k: usize) -> bool {
+    pub(super) fn point_exists(&self, panel: &str, k: usize) -> bool {
         self.project
             .template
             .panels
@@ -3477,6 +3484,93 @@ impl Atelier {
             at_m: hint.at_m,
         })
     }
+    /// Open the 2D selection context menu when right-clicking an internal line/shape,
+    /// a sewn boundary, or a piece whose internal line/shape or seam is already selected.
+    fn try_open_board_selection_menu(
+        &mut self,
+        ctx: &egui::Context,
+        rect: egui::Rect,
+        at: egui::Pos2,
+    ) -> bool {
+        let Some(hit) = self.board_hit(rect, at) else {
+            return false;
+        };
+        let panel = &self.project.template.panels[hit.index];
+        let id = panel.id.clone();
+        let internal_name = match &hit.part {
+            Part::Path(name)
+                if panel
+                    .polygon
+                    .as_ref()
+                    .is_some_and(|p| p.lines.iter().any(|l| l.id == *name)) =>
+            {
+                Some(name.clone())
+            }
+            Part::LineAnchor(line, _) | Part::LineHandle(line, _) => panel
+                .polygon
+                .as_ref()
+                .and_then(|p| p.lines.get(*line))
+                .map(|l| l.id.clone()),
+            _ => None,
+        };
+        if let Some(name) = internal_name {
+            let reference = BoundaryRef {
+                reversed: false,
+                panel: id,
+                side: Side::Top,
+                edge: Some(name),
+                range: [0., 1.],
+            };
+            self.authoring.selection.seam = None;
+            self.select_boundary(reference);
+            self.open_board_context_menu(ctx, at);
+            return true;
+        }
+        if let Part::Edge(k) = &hit.part
+            && let Some(name) = panel
+                .polygon
+                .as_ref()
+                .and_then(|p| p.edges.get(*k))
+                .cloned()
+        {
+            let reference = BoundaryRef {
+                reversed: false,
+                panel: id.clone(),
+                side: Side::Top,
+                edge: Some(name),
+                range: [0., 1.],
+            };
+            if self
+                .project
+                .template
+                .seams
+                .iter()
+                .any(|s| s.references().any(|r| same_edge(&reference, r)))
+            {
+                let t = self.boundary_parameter(&reference, rect, at, false);
+                self.pick_sewing_boundary(reference, t, at);
+                self.open_board_context_menu(ctx, at);
+                return true;
+            }
+        }
+        let selected_line_on_panel = self
+            .selected_internal_line()
+            .is_some_and(|(panel_id, _)| panel_id == id);
+        let selected_seam_on_panel = self.authoring.selection.seam.as_ref().is_some_and(|sid| {
+            self.project
+                .template
+                .seams
+                .iter()
+                .find(|s| &s.id == sid)
+                .is_some_and(|s| s.references().any(|r| r.panel == id))
+        });
+        if selected_line_on_panel || selected_seam_on_panel {
+            self.open_board_context_menu(ctx, at);
+            return true;
+        }
+        false
+    }
+
     fn board_events(&mut self, response: &egui::Response, rect: egui::Rect) {
         let pos = response.interact_pointer_pos();
         if response.drag_started_by(egui::PointerButton::Primary)
@@ -3929,6 +4023,8 @@ impl Atelier {
                     if let Some((_, k)) = &anchor {
                         self.authoring.selected = Some(id.clone());
                         self.authoring.selection.panels.clear();
+                        self.authoring.selection.seam = None;
+                        self.authoring.selection.seam_card = None;
                         let add = response.ctx.input(|i| i.modifiers.shift);
                         self.authoring.board.select_point(id, *k, add);
                     } else {
@@ -3942,6 +4038,8 @@ impl Atelier {
             {
                 self.authoring.selected = None;
                 self.authoring.selection.panels.clear();
+                self.authoring.selection.seam = None;
+                self.authoring.selection.seam_card = None;
                 self.authoring.anchor = None;
                 self.authoring.edge = None;
                 self.authoring.board.selection.clear();
@@ -4025,17 +4123,6 @@ impl Atelier {
                 {
                     self.nudge_selection(direction, shift);
                 }
-            }
-            if self.authoring.tool == Tool::Edit
-                && self.authoring.edge.is_none()
-                && let Some((panel, k)) = self.authoring.anchor.clone()
-                && self.point_exists(&panel, k)
-                && self.delete_blocked(&panel, k).is_none()
-                && response
-                    .ctx
-                    .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
-            {
-                self.edit(Command::RemovePoint { panel, point: k });
             }
         }
         if !self.authoring.replace

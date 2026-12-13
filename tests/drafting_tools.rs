@@ -580,3 +580,143 @@ fn internal_path_rejects_adjacent_backtracking() {
         .is_err()
     );
 }
+
+#[test]
+fn delete_command_removes_internal_line_and_shape_preserving_other_ids_and_undo() {
+    use fashioncraft::{
+        authoring::{DeleteSelection, History},
+        garment::seam::{BoundaryRef, Side},
+    };
+    let t = square();
+    let panel = t.panels[0].id.clone();
+
+    // Add two open internal lines and two closed internal shapes on the same piece.
+    let t = authoring::apply(
+        &t,
+        Command::InternalLine {
+            panel: panel.clone(),
+            points: vec![DVec2::new(0.08, 0.10), DVec2::new(0.28, 0.10)],
+            tangents: vec![DVec2::ZERO; 2],
+        },
+    )
+    .unwrap()
+    .template;
+    let t = authoring::apply(
+        &t,
+        Command::InternalLine {
+            panel: panel.clone(),
+            points: vec![DVec2::new(0.32, 0.10), DVec2::new(0.52, 0.10)],
+            tangents: vec![DVec2::ZERO; 2],
+        },
+    )
+    .unwrap()
+    .template;
+    let t = authoring::apply(
+        &t,
+        Command::InternalPolygon {
+            panel: panel.clone(),
+            points: vec![
+                DVec2::new(0.08, 0.25),
+                DVec2::new(0.24, 0.25),
+                DVec2::new(0.24, 0.45),
+                DVec2::new(0.08, 0.45),
+            ],
+            tangents: vec![DVec2::ZERO; 4],
+        },
+    )
+    .unwrap()
+    .template;
+    let t = authoring::apply(
+        &t,
+        Command::InternalPolygon {
+            panel: panel.clone(),
+            points: vec![
+                DVec2::new(0.34, 0.25),
+                DVec2::new(0.50, 0.25),
+                DVec2::new(0.50, 0.45),
+                DVec2::new(0.34, 0.45),
+            ],
+            tangents: vec![DVec2::ZERO; 4],
+        },
+    )
+    .unwrap()
+    .template;
+
+    let ids_of = |tmpl: &fashioncraft::garment::GarmentTemplate| -> Vec<String> {
+        tmpl.panels[0]
+            .polygon
+            .as_ref()
+            .unwrap()
+            .lines
+            .iter()
+            .map(|l| l.id.clone())
+            .collect()
+    };
+    let initial_ids = ids_of(&t);
+    assert_eq!(initial_ids.len(), 4);
+    let open_target = initial_ids[0].clone();
+    let open_keep = initial_ids[1].clone();
+    let shape_target = initial_ids[2].clone();
+    let shape_keep = initial_ids[3].clone();
+    assert!(!t.panels[0].polygon.as_ref().unwrap().lines[0].closed);
+    assert!(t.panels[0].polygon.as_ref().unwrap().lines[2].closed);
+
+    let sel_for = |line_id: &str| DeleteSelection {
+        seam: None,
+        edge: Some(BoundaryRef {
+            reversed: false,
+            panel: panel.clone(),
+            side: Side::Top,
+            edge: Some(line_id.to_owned()),
+            range: [0., 1.],
+        }),
+        point: None,
+        panels: vec![panel.clone()],
+    };
+
+    // 1. Delete the selected open internal line through the Delete command path.
+    let bytes_before_open = serde_json::to_vec(&t).unwrap();
+    let open_cmd = authoring::delete_command(&t, &sel_for(&open_target))
+        .expect("Delete must resolve a selected open internal line");
+    assert!(
+        matches!(&open_cmd, Command::RemoveLine { panel: p, line: l } if p == &panel && l == &open_target),
+        "expected RemoveLine({panel}, {open_target}), got {}",
+        open_cmd.name()
+    );
+    let mut history = History::default();
+    history.record(t.clone());
+    let after_open = authoring::apply(&t, open_cmd).unwrap().template;
+    assert_eq!(
+        ids_of(&after_open),
+        vec![open_keep.clone(), shape_target.clone(), shape_keep.clone()],
+        "other internal line/shape IDs must stay unchanged"
+    );
+
+    // 2. Delete the selected closed internal shape through the Delete command path.
+    let bytes_before_shape = serde_json::to_vec(&after_open).unwrap();
+    let shape_cmd = authoring::delete_command(&after_open, &sel_for(&shape_target))
+        .expect("Delete must resolve a selected closed internal shape");
+    assert!(
+        matches!(&shape_cmd, Command::RemoveLine { panel: p, line: l } if p == &panel && l == &shape_target),
+        "expected RemoveLine({panel}, {shape_target}), got {}",
+        shape_cmd.name()
+    );
+    history.record(after_open.clone());
+    let after_shape = authoring::apply(&after_open, shape_cmd).unwrap().template;
+    assert_eq!(
+        ids_of(&after_shape),
+        vec![open_keep.clone(), shape_keep.clone()],
+        "remaining internal line/shape IDs must stay unchanged"
+    );
+
+    // 3. Undo restores the closed shape first, then the open line, with exact bytes and IDs.
+    let undo_shape = history.restore(&after_shape, false).unwrap().template;
+    assert_eq!(serde_json::to_vec(&undo_shape).unwrap(), bytes_before_shape);
+    assert_eq!(
+        ids_of(&undo_shape),
+        vec![open_keep, shape_target, shape_keep]
+    );
+    let undo_open = history.restore(&undo_shape, false).unwrap().template;
+    assert_eq!(serde_json::to_vec(&undo_open).unwrap(), bytes_before_open);
+    assert_eq!(ids_of(&undo_open), initial_ids);
+}

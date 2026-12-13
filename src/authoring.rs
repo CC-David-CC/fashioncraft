@@ -761,6 +761,89 @@ pub enum Command {
     },
 }
 
+/// Semantic snapshot of the current selection used to resolve a Delete action.
+/// References only stable panel, boundary, and seam IDs, never mesh indices.
+#[derive(Clone, Debug, Default)]
+pub struct DeleteSelection {
+    pub seam: Option<String>,
+    pub edge: Option<BoundaryRef>,
+    pub point: Option<(String, usize)>,
+    pub panels: Vec<String>,
+}
+
+fn same_boundary_ref(a: &BoundaryRef, b: &BoundaryRef) -> bool {
+    a.panel == b.panel && a.edge == b.edge && (a.edge.is_some() || a.side == b.side)
+}
+
+/// Resolve the transactional [`Command`] executed by a Delete action for `selection`.
+///
+/// Precedence follows specificity of the semantic selection:
+/// 1. Explicit selected seam (if still present in `template.seams`).
+/// 2. Selected boundary (`edge`): if referenced by exactly one seam, remove that seam;
+///    otherwise if it names an internal line or internal shape on its panel, remove that
+///    internal line/shape; otherwise return `None` (never delete a panel when a boundary
+///    is selected).
+/// 3. Selected contour point (`point`), if it still exists on its polygon.
+/// 4. Selected panels (`panels`), filtered to existing panel IDs.
+pub fn delete_command(template: &GarmentTemplate, selection: &DeleteSelection) -> Option<Command> {
+    if let Some(id) = &selection.seam
+        && template.seams.iter().any(|s| s.id == *id)
+    {
+        return Some(Command::RemoveSeam { seam: id.clone() });
+    }
+    if let Some(edge) = &selection.edge {
+        let edge_seams: Vec<String> = template
+            .seams
+            .iter()
+            .filter(|s| s.references().any(|r| same_boundary_ref(edge, r)))
+            .map(|s| s.id.clone())
+            .collect();
+        if edge_seams.len() == 1 {
+            return Some(Command::RemoveSeam {
+                seam: edge_seams[0].clone(),
+            });
+        }
+        if edge_seams.is_empty()
+            && let Some(line) = &edge.edge
+            && template
+                .panels
+                .iter()
+                .find(|p| p.id == edge.panel)
+                .and_then(|p| p.polygon.as_ref())
+                .is_some_and(|poly| poly.lines.iter().any(|l| l.id == *line))
+        {
+            return Some(Command::RemoveLine {
+                panel: edge.panel.clone(),
+                line: line.clone(),
+            });
+        }
+        return None;
+    }
+    if let Some((panel, point)) = &selection.point
+        && template
+            .panels
+            .iter()
+            .find(|p| p.id == *panel)
+            .and_then(|p| p.polygon.as_ref())
+            .is_some_and(|poly| *point < poly.points.len())
+    {
+        return Some(Command::RemovePoint {
+            panel: panel.clone(),
+            point: *point,
+        });
+    }
+    let mut panels = Vec::new();
+    for id in &selection.panels {
+        if template.panels.iter().any(|p| p.id == *id) && !panels.contains(id) {
+            panels.push(id.clone());
+        }
+    }
+    if !panels.is_empty() {
+        return Some(Command::RemovePanels { panels });
+    }
+    None
+}
+
 impl Command {
     /// The edit's name, as the history lists it.
     pub fn name(&self) -> &'static str {

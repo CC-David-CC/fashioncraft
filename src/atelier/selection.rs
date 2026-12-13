@@ -83,6 +83,10 @@ pub(super) struct Selection {
     /// Every seam selected (Edit › Select all seams), for the bulk actions in the seam list.
     pub all_seams: bool,
     pub seam_card: Option<egui::Pos2>,
+    /// Open 2D selection context menu (position, frame opened).
+    pub board_menu: Option<(egui::Pos2, u64)>,
+    /// True while the 2D selection context menu owns pointer input (including its closing frame).
+    pub board_menu_blocked: bool,
     pub board_rect: Option<egui::Rect>,
     pub garment_rect: Option<egui::Rect>,
     pub clipboard: Option<PatternClipboard>,
@@ -913,6 +917,7 @@ impl Atelier {
         self.authoring.edge = None;
         self.authoring.selection.seam = None;
         self.authoring.selection.seam_card = None;
+        self.authoring.selection.board_menu = None;
     }
     pub(super) fn selected_panels(&self) -> Vec<String> {
         let s = &self.authoring.selection.panels;
@@ -943,6 +948,7 @@ impl Atelier {
         self.inspector_tab = super::chrome::InspectorTab::Piece;
         self.authoring.selection.seam = None;
         self.authoring.selection.seam_card = None;
+        self.authoring.selection.board_menu = None;
         let mut ids: BTreeSet<_> = if toggle {
             self.selected_panels().into_iter().collect()
         } else {
@@ -1023,27 +1029,147 @@ impl Atelier {
             self.status = i18n::tr(ui_lang, "Panels pasted · internal seams retained · arrange copies in 3D before simulation · Ctrl+Z to undo").into();
         }
     }
+    pub(super) fn delete_selection(
+        &self,
+        allow_panels: bool,
+        allow_point: bool,
+    ) -> fashioncraft::authoring::DeleteSelection {
+        let point = if allow_point && self.authoring.edge.is_none() {
+            self.authoring.anchor.clone().filter(|(panel, k)| {
+                self.point_exists(panel, *k) && self.delete_blocked(panel, *k).is_none()
+            })
+        } else {
+            None
+        };
+        let panels = if allow_panels && self.authoring.board.point_count() == 0 {
+            self.selected_panels()
+        } else {
+            Vec::new()
+        };
+        fashioncraft::authoring::DeleteSelection {
+            seam: self.authoring.selection.seam.clone(),
+            edge: self.authoring.edge.clone(),
+            point,
+            panels,
+        }
+    }
+
+    pub(super) fn delete_current_selection(
+        &mut self,
+        allow_panels: bool,
+        allow_point: bool,
+    ) -> bool {
+        let selection = self.delete_selection(allow_panels, allow_point);
+        let Some(command) =
+            fashioncraft::authoring::delete_command(&self.project.template, &selection)
+        else {
+            return false;
+        };
+        match command {
+            Command::RemoveSeam { seam } => {
+                self.remove_seam(seam);
+                self.authoring.selection.board_menu = None;
+                true
+            }
+            Command::RemoveLine { panel, line } => {
+                if self.edit(Command::RemoveLine { panel, line }) {
+                    self.authoring.edge = None;
+                    self.authoring.selection.seam_card = None;
+                    self.authoring.selection.board_menu = None;
+                    true
+                } else {
+                    false
+                }
+            }
+            other => {
+                let ok = self.edit(other);
+                if ok {
+                    self.authoring.selection.board_menu = None;
+                }
+                ok
+            }
+        }
+    }
+
+    pub(super) fn open_board_context_menu(&mut self, ctx: &egui::Context, at: egui::Pos2) {
+        self.authoring.radial.close();
+        self.authoring.selection.seam_card = None;
+        self.authoring.selection.board_menu = Some((at, ctx.cumulative_frame_nr()));
+        self.authoring.selection.board_menu_blocked = true;
+    }
+
+    pub(super) fn board_selection_context_menu(&mut self, ctx: &egui::Context) {
+        self.authoring.selection.board_menu_blocked = self.authoring.selection.board_menu.is_some();
+        let Some((at, opened_frame)) = self.authoring.selection.board_menu else {
+            return;
+        };
+        let allow_point = self.authoring.tool == Tool::Edit;
+        let selection = self.delete_selection(true, allow_point);
+        let Some(command) =
+            fashioncraft::authoring::delete_command(&self.project.template, &selection)
+        else {
+            self.authoring.selection.board_menu = None;
+            return;
+        };
+        let title = match &command {
+            Command::RemoveSeam { .. } => "Seam",
+            Command::RemoveLine { panel, line } => {
+                let closed = self
+                    .project
+                    .template
+                    .panels
+                    .iter()
+                    .find(|p| &p.id == panel)
+                    .and_then(|p| p.polygon.as_ref())
+                    .and_then(|poly| poly.lines.iter().find(|l| &l.id == line))
+                    .is_some_and(|l| l.closed);
+                if closed {
+                    "Internal shape"
+                } else {
+                    "Internal line"
+                }
+            }
+            Command::RemovePoint { .. } => "Points",
+            _ => "Piece",
+        };
+        match show_board_context_menu(ctx, at, opened_frame, title, self.prefs.language) {
+            BoardMenuAction::KeepOpen => {}
+            BoardMenuAction::Close => {
+                self.authoring.selection.board_menu = None;
+            }
+            BoardMenuAction::Delete => {
+                self.authoring.selection.board_menu = None;
+                self.delete_current_selection(true, allow_point);
+            }
+        }
+    }
+
     pub(super) fn clipboard_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input()
+            || self.template_browser_open()
             || self.authoring.radial.blocked
             || self.quick.blocked
+            || self.authoring.selection.board_menu_blocked
             || self.authoring.board.gesture_active()
             || self.authoring.drag.is_some()
         {
             return;
         }
-        if matches!(self.authoring.tool, Tool::Edit | Tool::Place)
-            && self.authoring.board.guides_ui.selected.is_none()
-            && self.authoring.anchor.is_none()
-            && self.authoring.edge.is_none()
-            && self.authoring.selection.seam.is_none()
-            && self.authoring.board.point_count() == 0
+        if self.authoring.board.guides_ui.selected.is_none()
+            && self.authoring.tool != Tool::Graphic
+            && self.authoring.draft.is_empty()
+            && self.authoring.trace_pen.is_none()
         {
-            let panels = self.selected_panels();
-            if !panels.is_empty()
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
+            let allow_panels = matches!(self.authoring.tool, Tool::Edit | Tool::Place);
+            let allow_point = self.authoring.tool == Tool::Edit;
+            let selection = self.delete_selection(allow_panels, allow_point);
+            if fashioncraft::authoring::delete_command(&self.project.template, &selection).is_some()
+                && ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                        || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+                })
             {
-                self.edit(Command::RemovePanels { panels });
+                self.delete_current_selection(allow_panels, allow_point);
             }
         }
         let events = ctx.input(|i| i.events.clone());
@@ -1064,6 +1190,75 @@ impl Atelier {
             }
         }
     }
+}
+
+/// Outcome of the 2D selection context menu for this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoardMenuAction {
+    KeepOpen,
+    Close,
+    Delete,
+}
+
+/// Compact context menu shown on secondary-click of a 2D selection (internal line/shape or seam).
+pub(super) fn show_board_context_menu(
+    ctx: &egui::Context,
+    at: egui::Pos2,
+    opened_frame: u64,
+    title: &'static str,
+    lang: i18n::Language,
+) -> BoardMenuAction {
+    let mut action = if ctx.input(|i| i.key_pressed(egui::Key::Escape) || !i.focused) {
+        BoardMenuAction::Close
+    } else {
+        BoardMenuAction::KeepOpen
+    };
+    let bounds = ctx.content_rect();
+    let pos = egui::pos2(
+        at.x.clamp(
+            bounds.left() + 4.,
+            (bounds.right() - 160.).max(bounds.left() + 4.),
+        ),
+        at.y.clamp(
+            bounds.top() + 4.,
+            (bounds.bottom() - 72.).max(bounds.top() + 4.),
+        ),
+    );
+    let area = egui::Area::new(egui::Id::new("board-selection-context-menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .movable(false)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(136.);
+                ui.label(egui::RichText::new(i18n::tr(lang, title)).small().weak());
+                ui.separator();
+                let delete = ui.add(
+                    egui::Button::new(i18n::tr(lang, "Delete"))
+                        .shortcut_text("Del")
+                        .frame(false),
+                );
+                #[cfg(test)]
+                super::authoring_smoke::widget_harness::named(
+                    ui,
+                    &delete,
+                    "board.context_menu.delete",
+                );
+                if delete.clicked() {
+                    action = BoardMenuAction::Delete;
+                }
+            });
+        });
+    if action == BoardMenuAction::KeepOpen
+        && ctx.cumulative_frame_nr() > opened_frame
+        && ctx.input(|i| i.pointer.any_click())
+        && ctx
+            .pointer_hover_pos()
+            .is_some_and(|p| !area.response.rect.contains(p))
+    {
+        action = BoardMenuAction::Close;
+    }
+    action
 }
 
 /// Separating axis test on actual cloth triangles, not their bounding boxes.
@@ -2029,5 +2224,27 @@ mod tests {
         assert!(triangle_in_rect(t, r(-1., -1., 12.)));
         assert!(triangle_in_rect(t, r(4., -1., 2.)));
         assert!(!triangle_in_rect(t, r(7., 7., 2.)));
+    }
+
+    #[test]
+    fn selection_context_menu_delete_button_triggers_delete_action() {
+        use super::super::authoring_smoke::widget_harness::Harness;
+        let mut h = Harness::new(egui::vec2(600., 400.));
+        let mut action = BoardMenuAction::KeepOpen;
+        let mut draw = |ui: &mut egui::Ui, state: &mut BoardMenuAction| {
+            *state = show_board_context_menu(
+                ui.ctx(),
+                egui::pos2(120., 120.),
+                0,
+                "Internal line",
+                i18n::Language::English,
+            );
+        };
+        h.frame(&mut action, &mut draw);
+        h.frame(&mut action, &mut draw);
+        assert_eq!(action, BoardMenuAction::KeepOpen);
+        h.click("board.context_menu.delete", &mut action, &mut draw)
+            .unwrap();
+        assert_eq!(action, BoardMenuAction::Delete);
     }
 }
