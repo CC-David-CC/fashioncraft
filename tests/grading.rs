@@ -719,14 +719,13 @@ fn dxf_with_its_rule_table_comes_back_graded() {
     target.seams.clear();
     let fabric = target.fabrics[0].id.clone();
     let selected: Vec<usize> = (0..file.pieces.len()).collect();
-    let edit = dxf_aama::template::prepare_with_rules(
+    let edit = dxf_aama::template::prepare(
         &target,
         &file,
         &selected,
         &fabric,
         Default::default(),
         glam::DVec3::ZERO,
-        Some(&back_table),
     )
     .unwrap();
     let mut imported = edit.template;
@@ -744,27 +743,6 @@ fn dxf_with_its_rule_table_comes_back_graded() {
     let mut worst_corner: f64 = 0.;
     let mut base_gap: f64 = 0.;
     for (k, panel) in ["front", "back"].iter().enumerate() {
-        let base_poly_a = polygon(&t, panel);
-        let base_poly_b = polygon(&imported, &ids[k]);
-        let lo = |p: &[DVec2]| p.iter().fold(DVec2::splat(f64::INFINITY), |m, q| m.min(*q));
-        let shift = lo(&outline(base_poly_a)) - lo(&outline(base_poly_b));
-        // Mandatory grade-point splits add boundary endpoints along graded curves, so match
-        // each original corner of `base_poly_a` to its corresponding vertex in `base_poly_b`.
-        let corner_indices: Vec<usize> = base_poly_a
-            .points
-            .iter()
-            .map(|p| {
-                base_poly_b
-                    .points
-                    .iter()
-                    .enumerate()
-                    .min_by(|(_, x), (_, y)| {
-                        p.distance(**x + shift).total_cmp(&p.distance(**y + shift))
-                    })
-                    .map(|(idx, _)| idx)
-                    .unwrap()
-            })
-            .collect();
         for (size, back_size) in group.sizes.iter().zip(&back_group.sizes) {
             let a = apply::panel_in_size(&t, panel, &size.id)
                 .unwrap()
@@ -774,13 +752,18 @@ fn dxf_with_its_rule_table_comes_back_graded() {
                 .unwrap()
                 .unwrap()
                 .polygon;
+            // The import puts the piece's corner at the origin: compare in each one's frame.
+            let lo = |p: &[DVec2]| p.iter().fold(DVec2::splat(f64::INFINITY), |m, q| m.min(*q));
+            let base_a = outline(polygon(&t, panel));
+            let base_b = outline(polygon(&imported, &ids[k]));
+            let shift = lo(&base_a) - lo(&base_b);
             let moved: Vec<DVec2> = outline(&b).iter().map(|p| *p + shift).collect();
             let d = gap(&outline(&a), &moved).max(gap(&moved, &outline(&a)));
             if group.is_base(&size.id) {
                 base_gap = base_gap.max(d);
             }
-            for (p, &j) in a.points.iter().zip(&corner_indices) {
-                worst_corner = worst_corner.max(p.distance(b.points[j] + shift));
+            for (p, q) in a.points.iter().zip(&b.points) {
+                worst_corner = worst_corner.max(p.distance(*q + shift));
             }
             worst = worst.max(d);
             for (edge, list) in &a.notches {
@@ -1081,14 +1064,13 @@ fn graded_garment_with_long_name_exports_and_reimports() {
     target.seams.clear();
     let fabric = target.fabrics[0].id.clone();
     let selected: Vec<usize> = (0..file.pieces.len()).collect();
-    let edit = dxf_aama::template::prepare_with_rules(
+    let edit = dxf_aama::template::prepare(
         &target,
         &file,
         &selected,
         &fabric,
         Default::default(),
         glam::DVec3::ZERO,
-        Some(&back_table),
     )
     .unwrap();
     let mut imported = edit.template;
