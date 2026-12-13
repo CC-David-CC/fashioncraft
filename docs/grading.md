@@ -174,17 +174,21 @@ in size-list order, four pairs to a line; millimetres with 2 decimals (metric) o
 - The first line on layer 5 is the grade reference line: rules are turned from its direction
   into the drawing's. Without one, rules follow the drawing's X axis.
 
-On import, every outline grade-rule point used by grading (layer 14 when a sew line is
-present, else layer 1) is treated as a mandatory split point during boundary fitting, so it
-becomes an exact boundary corner and receives its exact rule (within 0.05 mm) instead of being
-approximated inside a single curve rule. Corners without a rule become proportional points
-(unless the outline has none, then nothing grows). When only the cut line's corners carry
-numbers, the nearest sew-line corners take them. Numbers on curve points from legacy files
-that did not split there (within 0.15 mm) still fit a curve rule by Gauss-Newton on the
-distance. Numbers on notches become a notch rule (fixed from the start, with the distance
-the growth gives in each size). Numbers on cutouts and internal lines are not needed: those
-follow the outline. The sizes come from the table; an existing group with the same sizes and
-base is reused, else a group is added.
+On import with an active `.rul` table, an interior outline grade-rule point (layer 14 when
+a sew line is present, else layer 1 or 14) is treated as a mandatory split point during
+boundary fitting only when its rule actually moves in at least one size, so moving graded
+points become exact boundary corners and receive their exact rule (within 0.05 mm) instead
+of being approximated inside a single curve rule. Without a `.rul` table, or when an
+interior outline rule has zero growth in all sizes, curves are not split there (the number
+of ignored interior grade-rule points is noted on the piece) and `attach` skips stationary
+non-turn curve points so they neither pin curve-fit splits to zero nor distort curve rules.
+Corners without a rule become proportional points (unless the outline has none, then nothing
+grows). When only the cut line's corners carry numbers, the nearest sew-line corners take
+them. Moving numbers on curve points from legacy files that did not split there (within
+0.15 mm) still fit a curve rule by Gauss-Newton on the distance. Numbers on notches become a
+notch rule (fixed from the start, with the distance the growth gives in each size). Numbers
+on cutouts and internal lines are not needed: those follow the outline. The sizes come from
+the table; an existing group with the same sizes and base is reused, else a group is added.
 
 ### Choices where the public description is silent or ambiguous
 
