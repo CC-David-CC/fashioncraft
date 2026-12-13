@@ -1351,18 +1351,12 @@ impl Atelier {
                 self.paste_panels(clip, ctx);
             }
             Id::DeletePieces => {
-                let allow_point = self.authoring.tool == Tool::Edit;
-                if fashioncraft::authoring::delete_command(
+                let resolution = selection::resolve_menu_delete_for(
                     &self.project.template,
-                    &self.delete_selection(true, allow_point),
-                )
-                .is_some()
-                {
-                    self.delete_current_selection(true, allow_point);
-                } else {
-                    let panels = self.selected_panels();
-                    self.edit(fashioncraft::authoring::Command::RemovePanels { panels });
-                }
+                    &self.authoring,
+                    self.prefs.language,
+                );
+                self.execute_delete_resolution(resolution)?;
             }
             Id::DuplicatePiece => {
                 let panel = self

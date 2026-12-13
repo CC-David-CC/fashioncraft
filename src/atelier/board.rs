@@ -3034,60 +3034,12 @@ impl Atelier {
     /// command layer refuses to split or rejoin a sewn boundary until the seam is
     /// removed, so the board must not offer that edit either.
     fn seam_uses(&self, panel: &str, edges: &[&str]) -> bool {
-        self.project.template.seams.iter().any(|seam| {
-            seam.references().any(|side| {
-                side.panel == panel
-                    && side
-                        .edge
-                        .as_ref()
-                        .is_some_and(|name| edges.iter().any(|e| *e == name))
-            })
-        })
+        seam_uses_in(&self.project.template, panel, edges)
     }
     /// Why a point cannot be removed right now: the affordance is disabled rather
     /// than offering an edit the command layer would refuse.
     pub(super) fn delete_blocked(&self, panel: &str, k: usize) -> Option<String> {
-        let Some(poly) = self
-            .project
-            .template
-            .panels
-            .iter()
-            .find(|p| p.id == panel)
-            .and_then(|p| p.polygon.as_ref())
-        else {
-            return Some(i18n::tr_ui("This panel has no editable points").into());
-        };
-        let count = poly.points.len();
-        if k >= count {
-            return Some(i18n::tr_ui("That point no longer exists").into());
-        }
-        if count <= 3 {
-            return Some(i18n::tr_ui("A contour needs at least three points").into());
-        }
-        let previous = (k + count - 1) % count;
-        let incidents: [&str; 2] = [&poly.edges[k], &poly.edges[previous]];
-        // A seam is a join, a target is a specification; both block the rejoin,
-        // and neither has identifier migration yet.
-        if self.seam_uses(panel, &incidents) {
-            return Some(
-                i18n::tr_ui("A seam uses this point's boundaries; delete the seam first").into(),
-            );
-        }
-        for edge in incidents {
-            if poly.target_lengths.contains_key(edge) {
-                return Some(i18n::trf!(
-                    "{edge} has a stored target; clear it first",
-                    edge = edge
-                ));
-            }
-            if poly.curves.contains_key(edge) {
-                return Some(i18n::trf!(
-                    "{edge} is curved; make the corner sharp first",
-                    edge = edge
-                ));
-            }
-        }
-        None
+        delete_blocked_in(&self.project.template, panel, k)
     }
     /// Nearest draft corner within the screen capture radius.
     fn draft_point_at(&self, rect: egui::Rect, pos: egui::Pos2) -> Option<usize> {
@@ -3357,13 +3309,7 @@ impl Atelier {
     }
     /// Whether a contour point still exists, so stale references never edit.
     pub(super) fn point_exists(&self, panel: &str, k: usize) -> bool {
-        self.project
-            .template
-            .panels
-            .iter()
-            .find(|p| p.id == panel)
-            .and_then(|p| p.polygon.as_ref())
-            .is_some_and(|poly| k < poly.points.len())
+        point_exists_in(&self.project.template, panel, k)
     }
     /// Whether both boundaries meeting at a point are curved.
     fn corner_is_curved(&self, panel: &str, k: usize) -> Option<bool> {
@@ -3495,76 +3441,40 @@ impl Atelier {
         let Some(hit) = self.board_hit(rect, at) else {
             return false;
         };
-        let panel = &self.project.template.panels[hit.index];
-        let id = panel.id.clone();
-        let internal_name = match &hit.part {
-            Part::Path(name)
-                if panel
-                    .polygon
-                    .as_ref()
-                    .is_some_and(|p| p.lines.iter().any(|l| l.id == *name)) =>
-            {
-                Some(name.clone())
-            }
-            Part::LineAnchor(line, _) | Part::LineHandle(line, _) => panel
-                .polygon
-                .as_ref()
-                .and_then(|p| p.lines.get(*line))
-                .map(|l| l.id.clone()),
-            _ => None,
-        };
-        if let Some(name) = internal_name {
-            let reference = BoundaryRef {
-                reversed: false,
-                panel: id,
-                side: Side::Top,
-                edge: Some(name),
-                range: [0., 1.],
-            };
-            self.authoring.selection.seam = None;
-            self.select_boundary(reference);
-            self.open_board_context_menu(ctx, at);
-            return true;
-        }
-        if let Part::Edge(k) = &hit.part
-            && let Some(name) = panel
+        let t = match &hit.part {
+            Part::Edge(k) => self.project.template.panels[hit.index]
                 .polygon
                 .as_ref()
                 .and_then(|p| p.edges.get(*k))
                 .cloned()
-        {
-            let reference = BoundaryRef {
-                reversed: false,
-                panel: id.clone(),
-                side: Side::Top,
-                edge: Some(name),
-                range: [0., 1.],
-            };
-            if self
-                .project
-                .template
-                .seams
-                .iter()
-                .any(|s| s.references().any(|r| same_edge(&reference, r)))
-            {
-                let t = self.boundary_parameter(&reference, rect, at, false);
-                self.pick_sewing_boundary(reference, t, at);
-                self.open_board_context_menu(ctx, at);
-                return true;
-            }
-        }
+                .map(|name| {
+                    let reference = BoundaryRef {
+                        reversed: false,
+                        panel: self.project.template.panels[hit.index].id.clone(),
+                        side: Side::Top,
+                        edge: Some(name),
+                        range: [0., 1.],
+                    };
+                    self.boundary_parameter(&reference, rect, at, false)
+                })
+                .unwrap_or(0.5),
+            _ => 0.5,
+        };
+        let panel_id = self.project.template.panels[hit.index].id.clone();
         let selected_line_on_panel = self
             .selected_internal_line()
-            .is_some_and(|(panel_id, _)| panel_id == id);
-        let selected_seam_on_panel = self.authoring.selection.seam.as_ref().is_some_and(|sid| {
-            self.project
-                .template
-                .seams
-                .iter()
-                .find(|s| &s.id == sid)
-                .is_some_and(|s| s.references().any(|r| r.panel == id))
-        });
-        if selected_line_on_panel || selected_seam_on_panel {
+            .is_some_and(|(id, _)| id == panel_id);
+        let opened = apply_board_context_menu_hit(
+            &self.project.template,
+            &mut self.authoring,
+            hit.index,
+            &hit.part,
+            t,
+            at,
+            selected_line_on_panel,
+        );
+        if opened {
+            self.cancel_preview();
             self.open_board_context_menu(ctx, at);
             return true;
         }
@@ -5791,6 +5701,169 @@ fn piece_label_galley(
     painter.layout_job(job(text, fit_size, fit_spacing, wrap_w))
 }
 
+pub(super) fn seam_uses_in(
+    template: &fashioncraft::garment::GarmentTemplate,
+    panel: &str,
+    edges: &[&str],
+) -> bool {
+    template.seams.iter().any(|seam| {
+        seam.references().any(|side| {
+            side.panel == panel
+                && side
+                    .edge
+                    .as_ref()
+                    .is_some_and(|name| edges.iter().any(|e| *e == name))
+        })
+    })
+}
+
+pub(super) fn delete_blocked_in(
+    template: &fashioncraft::garment::GarmentTemplate,
+    panel: &str,
+    k: usize,
+) -> Option<String> {
+    let Some(poly) = template
+        .panels
+        .iter()
+        .find(|p| p.id == panel)
+        .and_then(|p| p.polygon.as_ref())
+    else {
+        return Some(i18n::tr_ui("This panel has no editable points").into());
+    };
+    let count = poly.points.len();
+    if k >= count {
+        return Some(i18n::tr_ui("That point no longer exists").into());
+    }
+    if count <= 3 {
+        return Some(i18n::tr_ui("A contour needs at least three points").into());
+    }
+    let previous = (k + count - 1) % count;
+    let incidents: [&str; 2] = [&poly.edges[k], &poly.edges[previous]];
+    // A seam is a join, a target is a specification; both block the rejoin,
+    // and neither has identifier migration yet.
+    if seam_uses_in(template, panel, &incidents) {
+        return Some(
+            i18n::tr_ui("A seam uses this point's boundaries; delete the seam first").into(),
+        );
+    }
+    for edge in incidents {
+        if poly.target_lengths.contains_key(edge) {
+            return Some(i18n::trf!(
+                "{edge} has a stored target; clear it first",
+                edge = edge
+            ));
+        }
+        if poly.curves.contains_key(edge) {
+            return Some(i18n::trf!(
+                "{edge} is curved; make the corner sharp first",
+                edge = edge
+            ));
+        }
+    }
+    None
+}
+
+pub(super) fn point_exists_in(
+    template: &fashioncraft::garment::GarmentTemplate,
+    panel: &str,
+    k: usize,
+) -> bool {
+    template
+        .panels
+        .iter()
+        .find(|p| p.id == panel)
+        .and_then(|p| p.polygon.as_ref())
+        .is_some_and(|poly| k < poly.points.len())
+}
+
+fn seam_at_boundary(
+    template: &fashioncraft::garment::GarmentTemplate,
+    edge: &BoundaryRef,
+    t: f64,
+) -> Option<String> {
+    template
+        .seams
+        .iter()
+        .find(|s| {
+            s.references()
+                .any(|r| same_edge(r, edge) && t >= r.range[0] && t <= r.range[1])
+        })
+        .map(|s| s.id.clone())
+}
+
+pub(super) fn apply_board_context_menu_hit(
+    template: &fashioncraft::garment::GarmentTemplate,
+    authoring: &mut AuthoringUi,
+    panel_index: usize,
+    part: &Part,
+    t: f64,
+    _at: egui::Pos2,
+    selected_line_on_panel: bool,
+) -> bool {
+    let panel = &template.panels[panel_index];
+    let id = panel.id.clone();
+    let internal_name = match part {
+        Part::Path(name)
+            if panel
+                .polygon
+                .as_ref()
+                .is_some_and(|p| p.lines.iter().any(|l| l.id == *name)) =>
+        {
+            Some(name.clone())
+        }
+        Part::LineAnchor(line, _) | Part::LineHandle(line, _) => panel
+            .polygon
+            .as_ref()
+            .and_then(|p| p.lines.get(*line))
+            .map(|l| l.id.clone()),
+        _ => None,
+    };
+    if let Some(name) = internal_name {
+        let reference = BoundaryRef {
+            reversed: false,
+            panel: id,
+            side: Side::Top,
+            edge: Some(name),
+            range: [0., 1.],
+        };
+        let seam = seam_at_boundary(template, &reference, t);
+        authoring.select_boundary_without_sewing_draft(reference, seam);
+        return true;
+    }
+    if let Part::Edge(k) = part
+        && let Some(name) = panel
+            .polygon
+            .as_ref()
+            .and_then(|p| p.edges.get(*k))
+            .cloned()
+    {
+        let reference = BoundaryRef {
+            reversed: false,
+            panel: id.clone(),
+            side: Side::Top,
+            edge: Some(name),
+            range: [0., 1.],
+        };
+        if template
+            .seams
+            .iter()
+            .any(|s| s.references().any(|r| same_edge(&reference, r)))
+        {
+            let seam = seam_at_boundary(template, &reference, t);
+            authoring.select_boundary_without_sewing_draft(reference, seam);
+            return true;
+        }
+    }
+    let selected_seam_on_panel = authoring.selection.seam.as_ref().is_some_and(|sid| {
+        template
+            .seams
+            .iter()
+            .find(|s| &s.id == sid)
+            .is_some_and(|s| s.references().any(|r| r.panel == id))
+    });
+    selected_line_on_panel || selected_seam_on_panel
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -6863,5 +6936,225 @@ mod tests {
             }
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn right_click_in_sew_tool_does_not_mutate_sewing_draft_or_prepare_preview() {
+        use fashioncraft::authoring::{self, Command};
+        use fashioncraft::garment::meshing::MeshingSettings;
+        // Build a two-panel polygon template with one seam on edge_1 <-> edge_3 and an internal line.
+        let mut template = fashioncraft::garment::GarmentTemplate::two_panel_demo();
+        template = authoring::apply(
+            &template,
+            Command::Polygon {
+                points: vec![
+                    DVec2::new(0., 0.),
+                    DVec2::new(0.4, 0.),
+                    DVec2::new(0.4, 0.5),
+                    DVec2::new(0., 0.5),
+                ],
+                tangents: vec![],
+                meshing: MeshingSettings {
+                    target_edge_m: 0.05,
+                    ..Default::default()
+                },
+                fabric: template.fabrics[0].id.clone(),
+                replace: true,
+            },
+        )
+        .unwrap()
+        .template;
+        template = authoring::apply(
+            &template,
+            Command::Polygon {
+                points: vec![
+                    DVec2::new(0.6, 0.),
+                    DVec2::new(1.0, 0.),
+                    DVec2::new(1.0, 0.5),
+                    DVec2::new(0.6, 0.5),
+                ],
+                tangents: vec![],
+                meshing: MeshingSettings {
+                    target_edge_m: 0.05,
+                    ..Default::default()
+                },
+                fabric: template.fabrics[0].id.clone(),
+                replace: false,
+            },
+        )
+        .unwrap()
+        .template;
+        let panel_a = template.panels[0].id.clone();
+        let panel_b = template.panels[1].id.clone();
+        let edge_a_unsewn = BoundaryRef {
+            reversed: false,
+            panel: panel_a.clone(),
+            side: Side::Top,
+            edge: Some(template.panels[0].polygon.as_ref().unwrap().edges[0].clone()),
+            range: [0., 1.],
+        };
+        let edge_a_sewn = BoundaryRef {
+            reversed: false,
+            panel: panel_a.clone(),
+            side: Side::Top,
+            edge: Some(template.panels[0].polygon.as_ref().unwrap().edges[1].clone()),
+            range: [0., 1.],
+        };
+        let edge_b_sewn = BoundaryRef {
+            reversed: false,
+            panel: panel_b.clone(),
+            side: Side::Top,
+            edge: Some(template.panels[1].polygon.as_ref().unwrap().edges[3].clone()),
+            range: [0., 1.],
+        };
+        template = authoring::apply(
+            &template,
+            Command::Sew {
+                a: edge_a_sewn,
+                b: edge_b_sewn,
+                reverse: true,
+                ease: false,
+            },
+        )
+        .unwrap()
+        .template;
+        template = authoring::apply(
+            &template,
+            Command::InternalLine {
+                panel: panel_a.clone(),
+                points: vec![DVec2::new(0.1, 0.25), DVec2::new(0.3, 0.25)],
+                tangents: vec![DVec2::ZERO; 2],
+            },
+        )
+        .unwrap()
+        .template;
+        let seam_id = template.seams[0].id.clone();
+        let line_id = template.panels[0].polygon.as_ref().unwrap().lines[0]
+            .id
+            .clone();
+        let at = egui::pos2(200., 150.);
+
+        let key = |b: &BoundaryRef| {
+            (
+                b.panel.clone(),
+                b.edge.clone(),
+                [b.range[0].to_bits(), b.range[1].to_bits()],
+                b.reversed,
+            )
+        };
+        let keys = |v: &[BoundaryRef]| v.iter().map(&key).collect::<Vec<_>>();
+
+        // 1. Normal Sew mode: edge A clicked, then right-click sewn edge B.
+        let mut normal = AuthoringUi {
+            tool: Tool::Sew,
+            ends: vec![edge_a_unsewn.clone()],
+            ends_t: vec![0.4],
+            ..Default::default()
+        };
+        assert!(apply_board_context_menu_hit(
+            &template,
+            &mut normal,
+            1,
+            &Part::Edge(3),
+            0.5,
+            at,
+            false,
+        ));
+        assert_eq!(
+            keys(&normal.ends),
+            vec![key(&edge_a_unsewn)],
+            "normal Sew mode: right-click on sewn edge B must not mutate ends or prepare A<->B preview"
+        );
+        assert_eq!(normal.ends_t, vec![0.4]);
+        assert_eq!(normal.selection.seam.as_deref(), Some(seam_id.as_str()));
+        // Also right-clicking an internal line in normal Sew mode must not mutate ends.
+        assert!(apply_board_context_menu_hit(
+            &template,
+            &mut normal,
+            0,
+            &Part::Path(line_id.clone()),
+            0.5,
+            at,
+            false,
+        ));
+        assert_eq!(
+            keys(&normal.ends),
+            vec![key(&edge_a_unsewn)],
+            "normal Sew mode: right-click on internal line must not mutate ends"
+        );
+
+        // 2. M:N Sew mode: edge A on side 0, right-click sewn edge B and internal line.
+        let mut chain = AuthoringUi {
+            tool: Tool::Sew,
+            ..Default::default()
+        };
+        chain.sewing.chain_mode = true;
+        chain.sewing.sides[0] = vec![edge_a_unsewn.clone()];
+        assert!(apply_board_context_menu_hit(
+            &template,
+            &mut chain,
+            1,
+            &Part::Edge(3),
+            0.5,
+            at,
+            false,
+        ));
+        assert_eq!(
+            [keys(&chain.sewing.sides[0]), keys(&chain.sewing.sides[1])],
+            [vec![key(&edge_a_unsewn)], vec![]],
+            "M:N Sew mode: right-click on sewn edge B must not mutate chain sides"
+        );
+        assert!(apply_board_context_menu_hit(
+            &template,
+            &mut chain,
+            0,
+            &Part::Path(line_id.clone()),
+            0.5,
+            at,
+            false,
+        ));
+        assert_eq!(
+            [keys(&chain.sewing.sides[0]), keys(&chain.sewing.sides[1])],
+            [vec![key(&edge_a_unsewn)], vec![]],
+            "M:N Sew mode: right-click on internal line must not mutate chain sides"
+        );
+
+        // 3. Free sewing (partial) mode: start picked on edge A, right-click sewn edge B and internal line.
+        let mut free = AuthoringUi {
+            tool: Tool::Sew,
+            ..Default::default()
+        };
+        free.sewing.partial = true;
+        free.sewing.start = Some((edge_a_unsewn.clone(), 0.25));
+        assert!(apply_board_context_menu_hit(
+            &template,
+            &mut free,
+            1,
+            &Part::Edge(3),
+            0.5,
+            at,
+            false,
+        ));
+        assert_eq!(
+            free.sewing.start.as_ref().map(|(b, t)| (key(b), *t)),
+            Some((key(&edge_a_unsewn), 0.25)),
+            "Free sewing mode: right-click on sewn edge B must not overwrite partial start"
+        );
+        assert!(free.ends.is_empty());
+        assert!(apply_board_context_menu_hit(
+            &template,
+            &mut free,
+            0,
+            &Part::Path(line_id),
+            0.5,
+            at,
+            false,
+        ));
+        assert_eq!(
+            free.sewing.start.as_ref().map(|(b, t)| (key(b), *t)),
+            Some((key(&edge_a_unsewn), 0.25)),
+            "Free sewing mode: right-click on internal line must not touch draft"
+        );
+        assert!(free.ends.is_empty());
     }
 }

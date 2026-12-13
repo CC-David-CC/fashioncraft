@@ -778,19 +778,16 @@ fn same_boundary_ref(a: &BoundaryRef, b: &BoundaryRef) -> bool {
 /// Resolve the transactional [`Command`] executed by a Delete action for `selection`.
 ///
 /// Precedence follows specificity of the semantic selection:
-/// 1. Explicit selected seam (if still present in `template.seams`).
-/// 2. Selected boundary (`edge`): if referenced by exactly one seam, remove that seam;
-///    otherwise if it names an internal line or internal shape on its panel, remove that
-///    internal line/shape; otherwise return `None` (never delete a panel when a boundary
-///    is selected).
+/// 1. Selected boundary (`edge`): if `selection.seam` names a seam on this boundary, remove
+///    that seam; otherwise if referenced by exactly one seam, remove that seam; otherwise if
+///    unsewn and naming an internal line or internal shape on its panel, remove that internal
+///    line/shape; otherwise return `None` (never delete an unrelated seam or panel when a
+///    boundary is selected).
+/// 2. Explicit selected seam (`seam`) when no boundary is selected (if still present in
+///    `template.seams`).
 /// 3. Selected contour point (`point`), if it still exists on its polygon.
 /// 4. Selected panels (`panels`), filtered to existing panel IDs.
 pub fn delete_command(template: &GarmentTemplate, selection: &DeleteSelection) -> Option<Command> {
-    if let Some(id) = &selection.seam
-        && template.seams.iter().any(|s| s.id == *id)
-    {
-        return Some(Command::RemoveSeam { seam: id.clone() });
-    }
     if let Some(edge) = &selection.edge {
         let edge_seams: Vec<String> = template
             .seams
@@ -798,6 +795,11 @@ pub fn delete_command(template: &GarmentTemplate, selection: &DeleteSelection) -
             .filter(|s| s.references().any(|r| same_boundary_ref(edge, r)))
             .map(|s| s.id.clone())
             .collect();
+        if let Some(id) = &selection.seam
+            && edge_seams.contains(id)
+        {
+            return Some(Command::RemoveSeam { seam: id.clone() });
+        }
         if edge_seams.len() == 1 {
             return Some(Command::RemoveSeam {
                 seam: edge_seams[0].clone(),
@@ -818,6 +820,11 @@ pub fn delete_command(template: &GarmentTemplate, selection: &DeleteSelection) -
             });
         }
         return None;
+    }
+    if let Some(id) = &selection.seam
+        && template.seams.iter().any(|s| s.id == *id)
+    {
+        return Some(Command::RemoveSeam { seam: id.clone() });
     }
     if let Some((panel, point)) = &selection.point
         && template

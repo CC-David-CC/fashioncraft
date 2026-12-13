@@ -1,7 +1,7 @@
 //! Edit texture (Materials › Texture › Edit texture 2D / 3D): drag on a piece, on the board or
 //! on the cloth in 3D, to move its fabric texture across it; and, in the tool's window, the
-//! texture's position on the selected piece, the piece's grain, and the fabric texture's repeat
-//! size and turn. Moving the texture changes the look only.
+//! texture's position on the selected piece, the piece's grain, and the texture's repeat size
+//! and turn for the selected piece only. Moving or scaling the texture changes the look only.
 use super::*;
 use fashioncraft::authoring::{Command, arrange2d};
 use glam::DVec2;
@@ -217,7 +217,8 @@ impl Atelier {
                         });
                     }
                 });
-                // The fabric texture's repeat and turn.
+                // Texture repeat and turn for the selected piece only (clones a shared fabric
+                // on first edit).
                 let fabric = panel.fabric.clone();
                 let appearance = self
                     .project
@@ -229,9 +230,11 @@ impl Atelier {
                     Some(texture) => {
                         let mut edited = texture.clone();
                         let mut changed = false;
-                        ui.label(format!("{} · {fabric}", t("Fabric texture")));
+                        ui.label(format!("{} · {fabric}", t("Texture (this piece only)")));
                         ui.horizontal(|ui| {
-                            ui.label(t("Repeat"));
+                            ui.label(t("Repeat")).on_hover_text(t(
+                                "Repeat and turn apply only to the selected piece",
+                            ));
                             for value in [&mut edited.width_mm, &mut edited.height_mm] {
                                 let r = ui.add(
                                     egui::DragValue::new(value)
@@ -243,7 +246,9 @@ impl Atelier {
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label(t("Turn"));
+                            ui.label(t("Turn")).on_hover_text(t(
+                                "Repeat and turn apply only to the selected piece",
+                            ));
                             let r = ui.add(
                                 egui::DragValue::new(&mut edited.rotation_degrees)
                                     .range(-180.0..=180.0)
