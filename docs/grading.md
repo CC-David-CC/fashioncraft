@@ -177,31 +177,35 @@ in size-list order, four pairs to a line; millimetres with 2 decimals (metric) o
 - The first line on layer 5 is the grade reference line: rules are turned from its direction
   into the drawing's. Without one, rules follow the drawing's X axis.
 
-On import with an active `.rul` table, an interior outline grade-rule point across any
+On import with an active `.rul` table, a sparse interior outline grade-rule point across any
 non-notch, non-internal, non-cutout outline layer (layer 14 sew, legacy layer 5, point layers
-2/3/13, and layer 1 whenever it sits on the sew line within 0.05 mm, or off-sew cut-line
-rules projected onto the nearest sew vertex when no non-layer-1 outline rules exist) is
-treated as a mandatory split point during boundary fitting only when its rule actually moves
-in at least one size, so moving graded points become exact boundary corners and receive their
-exact rule (within 0.05 mm) instead of being approximated inside a single curve rule. Without
-a `.rul` table, or when an interior outline rule has zero growth in all sizes, curves are not
-split there (the number of ignored interior grade-rule points is noted on the piece) and
-`attach` skips stationary non-turn curve points so they neither pin curve-fit splits to zero
-nor distort curve rules. Corners without a rule become proportional points (unless the outline
-has none, then nothing grows). When only an offset cut line carries numbers (points farther
-than 0.05 mm from the sew line), each cut-line point projects onto the nearest sew vertex
-only if its distance stays within the mitered local seam allowance plus a 2 mm tolerance
-(`dxf_aama::template::cut_projection_limit`), so stray or distant points are ignored instead
-of snapping onto an unrelated vertex. For curved boundaries, `attach` reconstructs the CAD
-arc-length-interpolated growth field along the raw sew outline (linear by arc length between
-neighbouring tagged raw vertices) and fits each curved boundary's `Target::Curve` rule by
-Gauss-Newton on geometric distance so piecewise cubics with non-uniform Bézier
-parameterization (`u(t) != t`) follow the CAD graded curve instead of drifting along
-parameter `t`. When a single symmetric curve bump still leaves a residual above 0.15 mm on a
-CAD curve (for example, an unsplit moving interior grade point when `prepare` was called
-without a rule table, or an asymmetric cubic's antisymmetric parameterization residual),
-`attach` refines the unsewn curved edge by exact de Casteljau subdivision while preserving
-base geometry, seam allowances and notch keepouts.
+2/3/13, and layer 1 whenever it sits on the sew line within 0.05 mm, or off-sew cut-ring
+rules projected onto the sew line when no non-layer-1 outline rules exist) is treated as a
+smooth split point during boundary fitting only when its rule actually moves in at least one
+size, the span is not densely tagged with curve-rule samples (keeping FashionCraft's own
+curved-edge exports intact for `Target::Curve` fitting), and the point lies outside every
+notch's end clearance (so notches on or near moving grade points stay at their exact file
+position while `attach` applies the rule via keepout-aware de Casteljau refinement). Split
+sub-boundaries keep C¹ smooth tangents across non-turn joins and inherit the unsplit original
+edge's seam allowance. Without a `.rul` table, or when an interior outline rule has zero
+growth in all sizes, curves are not split there (the number of ignored interior grade-rule
+points is noted on the piece) and `attach` skips stationary non-turn curve points so they
+neither pin curve-fit splits to zero nor distort curve rules. Corners without a rule become
+proportional points (unless the outline has none, then nothing grows). When only an offset
+cut line carries numbers, only points on the outer cut ring (within 0.05 mm) qualify — stray
+layer-1 points off both the sew and cut rings are ignored with a note — cut-line corners
+prefer original sew turn corners so concave cut corners bind to their matching sew corner,
+and each projected point must stay within the mitered local seam allowance plus a 2 mm
+tolerance (`dxf_aama::template::cut_projection_limit`). For curved boundaries, `attach`
+reconstructs the CAD arc-length-interpolated growth field along the raw sew outline (linear
+by arc length between neighbouring tagged raw vertices) and fits each curved boundary's
+`Target::Curve` rule by Gauss-Newton on geometric distance so piecewise cubics with
+non-uniform Bézier parameterization (`u(t) != t`) follow the CAD graded curve instead of
+drifting along parameter `t`. When a single symmetric curve bump still leaves a residual
+above 0.15 mm on a CAD curve (for example, an unsplit moving interior grade point when
+`prepare` was called without a rule table, or an asymmetric cubic's antisymmetric
+parameterization residual), `attach` refines the unsewn curved edge by exact de Casteljau
+subdivision while preserving base geometry, seam allowances and notch keepouts.
 Numbers on notches become a notch rule (fixed from the start, with the distance the growth
 gives in each size). Numbers on cutouts and internal lines are not needed: those follow the
 outline. The sizes come from the table; an existing group with the same sizes and base is
