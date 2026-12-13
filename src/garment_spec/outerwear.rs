@@ -57,8 +57,11 @@ const STAND: (f64, f64) = (1.0, 0.036);
 const WAISTBAND: (f64, f64) = (1.0, 0.040);
 /// How far a band starts from its edge, metres.
 pub(super) const BAND_GAP: f64 = 0.01;
-/// How far out from its host's surface a neckline's band starts, metres: a layer out
-/// ([`LAYER_GAP`]), as a piece sewn on over it, concentric with its host's wrap. Started in its
+/// How far out from its host's surface a neckline's band over set-in sleeves starts, metres: a
+/// layer out ([`LAYER_GAP`]), as a piece sewn on over it, concentric with its host's wrap (a
+/// raglan's band, sewn to its sleeves' tops and not across a shoulder seam, keeps its host's
+/// surface: started out, a raglan jumpsuit's held a raglan seam 25 mm open on one seeded start
+/// of seventeen, none in its host's surface). Started in its
 /// host's own surface over the host's top edge, a band's ends lay over the shoulder line, where
 /// the front's and the back's shoulder edges (36 to 40 cm apart as they start) meet as they
 /// swing over the shoulder, and a band corner could be caught between them (see
@@ -550,13 +553,16 @@ struct BandSpec {
 }
 
 /// Sews a set of bands, one per host chain, each `ratio` times its host's length and `depth`
-/// deep: below its host (a hem) or above it (a neckline), centred along it. Adjacent ends
-/// (the same name in two bands) are sewn to each other; `centre` ends only when `close`.
+/// deep: below its host (a hem) or above it (a neckline), centred along it, each started `out`
+/// metres out from its host's surface. Adjacent ends (the same name in two bands) are sewn to
+/// each other; `centre` ends only when `close`.
+#[allow(clippy::too_many_arguments)]
 fn band_set(
     d: &mut Draft,
     bands: Vec<BandSpec>,
     (ratio, depth): (f64, f64),
     below: bool,
+    out: f64,
     close: bool,
     what: &str,
 ) {
@@ -629,23 +635,20 @@ fn band_set(
             )
         };
         d.pieces.push(piece);
-        // In its host's frame, so bent round the body as its host starts. A neckline's band
-        // starts a layer out from its host, as a piece sewn on over it: in the host's own
-        // surface, over its top edge, a band's ends lay where the front's and the back's
-        // shoulder edges meet over the shoulder, and a band corner caught between them held a
-        // shoulder seam open (see `NECK_BAND_OUT`).
+        // In its host's frame, so bent round the body as its host starts, `out` further out
+        // and concentric with it (see `NECK_BAND_OUT`).
         if let Some(mut wrap) = d
             .wraps
             .iter()
             .find(|(id, _)| *id == b.plane_of)
             .map(|w| w.1)
         {
-            if !below {
-                let out = wrap.radius_m.signum() * NECK_BAND_OUT;
-                wrap.radius_m += out;
-                wrap.half_width_m = wrap.half_width_m.map(|a| a + NECK_BAND_OUT);
+            if out > 0. {
+                let dz = wrap.radius_m.signum() * out;
+                wrap.radius_m += dz;
+                wrap.half_width_m = wrap.half_width_m.map(|a| a + out);
                 if let Some(p) = d.pieces.iter_mut().find(|p| p.id == b.id) {
-                    p.origin.z += out;
+                    p.origin.z += dz;
                 }
             }
             d.wraps.push((b.id.clone(), wrap));
@@ -1213,6 +1216,9 @@ pub(super) fn finish_upper(
                 ],
                 (spec_band.0, spec_band.1 * s),
                 false,
+                // Joined off the shoulder over set-in sleeves only; a raglan's band meets its
+                // sleeves' tops, not a shoulder seam, and starts in its host's surface.
+                if rag.is_none() { NECK_BAND_OUT } else { 0. },
                 close,
                 what,
             );
@@ -1275,6 +1281,7 @@ pub(super) fn finish_upper(
             ],
             (ratio, depth),
             true,
+            0.,
             close,
             if prefix == "waistband" {
                 "waistband"
