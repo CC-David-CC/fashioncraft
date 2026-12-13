@@ -653,6 +653,25 @@ pub fn attach(
                 on_cut.push((at, growth));
                 continue;
             }
+            // Non-turn curve samples whose rule has zero growth in every size are not active
+            // grade points (some CADs tag every curve sample with a zero rule): skip them so
+            // they neither pin piecewise-cubic fit splits to zero nor warp curve rules.
+            let moves = growth.values().any(|g| g.length_squared() > 1e-18);
+            let on_turn = sew
+                .points
+                .iter()
+                .zip(&sew.turns)
+                .any(|(p, t)| *t && to_material(*p).distance(at) <= MATCH_M);
+            let on_cut_turn = piece.sew.is_some()
+                && piece
+                    .cut
+                    .points
+                    .iter()
+                    .zip(&piece.cut.turns)
+                    .any(|(p, t)| *t && p.distance(gp.at) <= MATCH_M);
+            if !moves && !on_turn && !on_cut_turn {
+                continue;
+            }
             if let Some(i) = (0..n).find(|i| poly.points[*i].distance(at) <= MATCH_M) {
                 // Keep one entry without conflict if the same corner repeats its rule on
                 // both layer 1 and layer 14 (no seam allowance).

@@ -42,6 +42,15 @@ pub struct RuleTable {
     pub notes: Vec<String>,
 }
 
+impl RuleTable {
+    /// Whether `rule` moves in at least one size (beyond 1 nm floating-point noise).
+    pub fn rule_moves(&self, rule: i64) -> bool {
+        self.rules
+            .get(&rule)
+            .is_some_and(|growths| growths.iter().any(|g| g.length_squared() > 1e-18))
+    }
+}
+
 /// A size name as the size list can hold it: 7-bit ASCII, no spaces.
 pub fn size_word(name: &str) -> String {
     let word: String = crate::garment::dxf_aama::ascii(name)

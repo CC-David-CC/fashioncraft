@@ -719,13 +719,14 @@ fn dxf_with_its_rule_table_comes_back_graded() {
     target.seams.clear();
     let fabric = target.fabrics[0].id.clone();
     let selected: Vec<usize> = (0..file.pieces.len()).collect();
-    let edit = dxf_aama::template::prepare(
+    let edit = dxf_aama::template::prepare_with_rules(
         &target,
         &file,
         &selected,
         &fabric,
         Default::default(),
         glam::DVec3::ZERO,
+        Some(&back_table),
     )
     .unwrap();
     let mut imported = edit.template;
@@ -1080,13 +1081,14 @@ fn graded_garment_with_long_name_exports_and_reimports() {
     target.seams.clear();
     let fabric = target.fabrics[0].id.clone();
     let selected: Vec<usize> = (0..file.pieces.len()).collect();
-    let edit = dxf_aama::template::prepare(
+    let edit = dxf_aama::template::prepare_with_rules(
         &target,
         &file,
         &selected,
         &fabric,
         Default::default(),
         glam::DVec3::ZERO,
+        Some(&back_table),
     )
     .unwrap();
     let mut imported = edit.template;
@@ -1715,13 +1717,14 @@ fn curved_outline_with_interior_grade_rules_grades_each_point_accurately() {
     target.panels.clear();
     target.seams.clear();
     let fabric = target.fabrics[0].id.clone();
-    let edit = dxf_aama::template::prepare(
+    let edit = dxf_aama::template::prepare_with_rules(
         &target,
         &file,
         &[0],
         &fabric,
         Default::default(),
         glam::DVec3::ZERO,
+        Some(&table),
     )
     .unwrap();
     let mut imported = edit.template;
@@ -2088,6 +2091,441 @@ fn removing_a_size_preserves_every_other_size_across_groups_and_step_rules() {
             &after,
             1e-12,
             &format!("after removing size below base (XS={xs}): {}", sz.id),
+        );
+    }
+}
+
+/// Build a handmade DXF-ASTM piece (300 x 200 mm) whose top edge is a 100-sample S-curve
+/// between two turn points at `(300, 200)` and `(0, 200)`, with `# n` written on EVERY
+/// outline vertex (4 corners + 98 interior curve samples):
+/// - corners `(0,0)`, `(300,0)`, `(300,200)`, `(0,200)` carry rules `# 1..# 4`
+/// - interior curve sample 33 carries rule `# 10`
+/// - the other 97 interior curve samples carry rule `# 20`
+fn dense_graded_s_curve_dxf() -> (String, Vec<(f64, f64)>) {
+    use std::fmt::Write as _;
+    let curve: Vec<(f64, f64)> = (0..100)
+        .map(|k| {
+            let t = k as f64 / 99.0;
+            let x = 300.0 * (1.0 - t);
+            let y = 200.0 + 25.0 * (std::f64::consts::TAU * t).sin();
+            (x, y)
+        })
+        .collect();
+    let mut ring = vec![(0., 0.), (300., 0.)];
+    ring.extend_from_slice(&curve);
+
+    let mut entities = String::new();
+    writeln!(
+        entities,
+        "0\nPOLYLINE\n8\n1\n66\n1\n10\n0\n20\n0\n30\n0\n70\n1"
+    )
+    .unwrap();
+    for (x, y) in &ring {
+        writeln!(entities, "0\nVERTEX\n8\n1\n10\n{x:.4}\n20\n{y:.4}\n30\n0").unwrap();
+    }
+    writeln!(entities, "0\nSEQEND\n8\n1").unwrap();
+    // Turn points ONLY at the 4 corners.
+    for (x, y) in [(0., 0.), (300., 0.), curve[0], *curve.last().unwrap()] {
+        writeln!(entities, "0\nPOINT\n8\n2\n10\n{x:.4}\n20\n{y:.4}\n30\n0").unwrap();
+    }
+    // Curve points on all 98 interior samples.
+    for &(x, y) in &curve[1..curve.len() - 1] {
+        writeln!(entities, "0\nPOINT\n8\n3\n10\n{x:.4}\n20\n{y:.4}\n30\n0").unwrap();
+    }
+    // Grain line (7) and horizontal grade reference line (5).
+    entities.push_str("0\nLINE\n8\n7\n10\n150\n20\n40\n30\n0\n11\n150\n21\n160\n31\n0\n");
+    entities.push_str("0\nLINE\n8\n5\n10\n50\n20\n100\n30\n0\n11\n250\n21\n100\n31\n0\n");
+
+    let write_rule = |out: &mut String, (x, y): (f64, f64), id: i64| {
+        writeln!(
+            out,
+            "0\nTEXT\n8\n1\n10\n{x:.4}\n20\n{y:.4}\n30\n0\n40\n5\n1\n# {id}"
+        )
+        .unwrap();
+    };
+    write_rule(&mut entities, (0., 0.), 1);
+    write_rule(&mut entities, (300., 0.), 2);
+    write_rule(&mut entities, curve[0], 3);
+    write_rule(&mut entities, *curve.last().unwrap(), 4);
+    for (k, &pt) in curve.iter().enumerate().skip(1).take(curve.len() - 2) {
+        let id = if k == 33 { 10 } else { 20 };
+        write_rule(&mut entities, pt, id);
+    }
+
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n\
+         0\nBLOCK\n8\n0\n2\nDENSE_SCURVE_M\n70\n0\n10\n0\n20\n0\n30\n0\n3\nDENSE_SCURVE_M\n\
+         {entities}\
+         0\nTEXT\n8\n1\n10\n40\n20\n120\n30\n0\n40\n5\n1\nPiece Name: DenseSCurve\n\
+         0\nTEXT\n8\n1\n10\n40\n20\n110\n30\n0\n40\n5\n1\nQuantity: 1,0\n\
+         0\nTEXT\n8\n1\n10\n40\n20\n100\n30\n0\n40\n5\n1\nSize: M\n\
+         0\nENDBLK\n8\n0\n\
+         0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-20\n30\n0\n40\n5\n1\nStyle Name: Dense Curve\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-30\n30\n0\n40\n5\n1\nSample Size: M\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-40\n30\n0\n40\n5\n1\nGrade Rule Table: DENSE_CURVE\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-50\n30\n0\n40\n5\n1\nUnits: METRIC\n\
+         0\nINSERT\n8\n1\n2\nDENSE_SCURVE_M\n10\n0\n20\n0\n30\n0\n\
+         0\nENDSEC\n0\nEOF\n"
+    );
+    (dxf, curve)
+}
+
+/// With a `.rul` where only one interior curve point (`# 10` at sample 33) moves and the
+/// other 97 interior points have zero growth (`# 20`), the curve splits at that moving
+/// point without shattering into 99 straight segments, notes the 97 ignored points, and
+/// grades every moving point within <= 0.05 mm.
+#[test]
+fn dense_curve_rules_with_one_moving_interior_point_split_only_there() {
+    let (dxf_text, curve) = dense_graded_s_curve_dxf();
+    let rul_text = "\
+AUTHOR: Handmade;Test;1.0
+CREATION DATE: 12-12-2026
+CREATION TIME: 12:00
+UNITS: METRIC
+GRADE RULE TABLE: DENSE_CURVE
+NUMBER OF SIZES: 3
+SIZE LIST: S M L
+SAMPLE SIZE: M
+RULE: DELTA 1
+-5.00, -5.00 0.00, 0.00 5.00, 5.00
+RULE: DELTA 2
+5.00, -5.00 0.00, 0.00 -5.00, 5.00
+RULE: DELTA 3
+6.00, -4.00 0.00, 0.00 -6.00, 4.00
+RULE: DELTA 4
+-6.00, -4.00 0.00, 0.00 6.00, 4.00
+RULE: DELTA 10
+2.00, -14.00 0.00, 0.00 -2.00, 14.00
+RULE: DELTA 20
+0.00, 0.00 0.00, 0.00 0.00, 0.00
+END
+";
+    let file = dxf_aama::read(&dxf_text, ReadOptions::default()).unwrap();
+    let table = rul::read(rul_text).unwrap();
+
+    let converted = dxf_aama::template::convert_with_rules(&file.pieces[0], Some(&table)).unwrap();
+    let curve_edges = converted.polygon.points.len().saturating_sub(3);
+    assert!(
+        curve_edges <= 8,
+        "curve with only 1 moving interior grade point should stay compact (<= 8 curve edges), got {curve_edges}"
+    );
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("97") && n.to_lowercase().contains("grade")),
+        "expected note reporting 97 ignored stationary grade points, got {:?}",
+        converted.notes
+    );
+
+    let mut target = tshirt(&TshirtMeasurements::default(), 0).unwrap();
+    target.panels.clear();
+    target.seams.clear();
+    let fabric = target.fabrics[0].id.clone();
+    let edit = dxf_aama::template::prepare_with_rules(
+        &target,
+        &file,
+        &[0],
+        &fabric,
+        Default::default(),
+        glam::DVec3::ZERO,
+        Some(&table),
+    )
+    .unwrap();
+    let mut imported = edit.template;
+    let ids: Vec<String> = imported.panels.iter().map(|p| p.id.clone()).collect();
+    dxf::attach(&mut imported, &file, &[0], &ids, &table).unwrap();
+
+    let sew_pts = &file.pieces[0].sew_line().points;
+    let lo = sew_pts
+        .iter()
+        .fold(DVec2::splat(f64::INFINITY), |m, p| m.min(*p));
+    let hi = sew_pts
+        .iter()
+        .fold(DVec2::splat(f64::NEG_INFINITY), |m, p| m.max(*p));
+    let to_mat = |(x_mm, y_mm): (f64, f64)| DVec2::new(x_mm * MM - lo.x, hi.y - y_mm * MM);
+
+    let base_poly = polygon(&imported, &ids[0]);
+    let ungraded = dxf_aama::template::convert(&file.pieces[0]).unwrap();
+    // Without the rule table, piecewise cubic fitting does NOT split at sample 33.
+    assert!(
+        ungraded
+            .polygon
+            .points
+            .iter()
+            .all(|p| p.distance(to_mat(curve[33])) > 0.5 * MM),
+        "expected ungraded fit not to split at sample 33"
+    );
+    let moving_specs = [
+        ((0., 0.), 1i64, (-5., -5.), (5., 5.)),
+        ((300., 0.), 2, (5., -5.), (-5., 5.)),
+        (curve[0], 3, (6., -4.), (-6., 4.)),
+        (curve[33], 10, (2., -14.), (-2., 14.)),
+        (*curve.last().unwrap(), 4, (-6., -4.), (6., 4.)),
+    ];
+    // Sample 33 must be an exact boundary vertex of base_poly.
+    let moving_idx = base_poly
+        .points
+        .iter()
+        .position(|p| p.distance(to_mat(curve[33])) <= 1e-6)
+        .expect("moving interior point (sample 33) must be an exact boundary split");
+    let _ = moving_idx;
+
+    let group_id = imported.grading.as_ref().unwrap().groups[0].id.clone();
+    for (size_name, size_idx) in [("S", 0usize), ("M", 1), ("L", 2)] {
+        let sid = size_id(&imported, size_name);
+        let sized = template_in_size(&imported, &group_id, &sid).unwrap();
+        let graded_poly = polygon(&sized, &ids[0]);
+        let unshifted = apply::panel_in_size(&imported, &ids[0], &sid)
+            .unwrap()
+            .unwrap()
+            .polygon;
+        let shift = unshifted.points[0] - graded_poly.points[0];
+        for &(pt, id, s_delta, l_delta) in &moving_specs {
+            let base_mat = to_mat(pt);
+            let g_dxf = match size_idx {
+                0 => DVec2::new(s_delta.0, s_delta.1) * MM,
+                1 => DVec2::ZERO,
+                _ => DVec2::new(l_delta.0, l_delta.1) * MM,
+            };
+            let expected = base_mat + DVec2::new(g_dxf.x, -g_dxf.y);
+            let corner_idx = base_poly
+                .points
+                .iter()
+                .position(|p| p.distance(base_mat) <= 0.05 * MM)
+                .unwrap_or_else(|| panic!("rule #{id} must be an exact corner"));
+            let actual = graded_poly.points[corner_idx] + shift;
+            let err = actual.distance(expected);
+            assert!(
+                err <= 0.05 * MM,
+                "size {size_name}, rule #{id}: graded vertex drifted {:.4} mm (limit 0.05 mm)",
+                err / MM
+            );
+        }
+    }
+
+    // Export and re-import: graded vertices stay identical within <= 0.05 mm.
+    let export = dxf::export(
+        &imported,
+        &PieceOptions::default(),
+        Units::Millimetres,
+        Dialect::Astm,
+    )
+    .unwrap();
+    let exp_table = export.table.unwrap();
+    let exp_bytes = dxf_aama::write(
+        &export.pieces,
+        &WriteOptions {
+            dialect: Dialect::Astm,
+            units: Units::Millimetres,
+            style: imported.name.clone(),
+            sample_size: exp_table.sample.clone(),
+            author: "test".into(),
+            created: None,
+            grade_rule_table: exp_table.name.clone(),
+        },
+    )
+    .unwrap();
+    let exp_file = dxf_aama::read(
+        &String::from_utf8(exp_bytes).unwrap(),
+        ReadOptions::default(),
+    )
+    .unwrap();
+    let exp_rul = rul::read(&rul::write(&exp_table).unwrap()).unwrap();
+    let mut reimported = dxf_aama::template::prepare_with_rules(
+        &target,
+        &exp_file,
+        &[0],
+        &fabric,
+        Default::default(),
+        glam::DVec3::ZERO,
+        Some(&exp_rul),
+    )
+    .unwrap()
+    .template;
+    let re_ids: Vec<String> = reimported.panels.iter().map(|p| p.id.clone()).collect();
+    dxf::attach(&mut reimported, &exp_file, &[0], &re_ids, &exp_rul).unwrap();
+    let re_base = polygon(&reimported, &re_ids[0]);
+    let lo_a = outline(base_poly)
+        .iter()
+        .fold(DVec2::splat(f64::INFINITY), |m, q| m.min(*q));
+    let lo_b = outline(re_base)
+        .iter()
+        .fold(DVec2::splat(f64::INFINITY), |m, q| m.min(*q));
+    let frame_shift = lo_a - lo_b;
+    let corner_indices: Vec<usize> = base_poly
+        .points
+        .iter()
+        .map(|p| {
+            re_base
+                .points
+                .iter()
+                .enumerate()
+                .min_by(|(_, x), (_, y)| {
+                    p.distance(**x + frame_shift)
+                        .total_cmp(&p.distance(**y + frame_shift))
+                })
+                .map(|(idx, _)| idx)
+                .unwrap()
+        })
+        .collect();
+    for size_name in ["S", "M", "L"] {
+        let sa = size_id(&imported, size_name);
+        let sb = size_id(&reimported, size_name);
+        let pa = apply::panel_in_size(&imported, &ids[0], &sa)
+            .unwrap()
+            .unwrap()
+            .polygon;
+        let pb = apply::panel_in_size(&reimported, &re_ids[0], &sb)
+            .unwrap()
+            .unwrap()
+            .polygon;
+        for (p, &j) in pa.points.iter().zip(&corner_indices) {
+            let err = p.distance(pb.points[j] + frame_shift);
+            assert!(
+                err <= 0.05 * MM,
+                "reimported size {size_name} corner drifted {:.4} mm (limit 0.05 mm)",
+                err / MM
+            );
+        }
+        // Every vertex of the reimported graded panel also sits within <= 0.05 mm of the
+        // true graded cubic curve of `imported` (evaluated at 1 um flatness).
+        let mut dense_pa = vec![];
+        for i in 0..pa.points.len() {
+            let a = pa.points[i];
+            let b = pa.points[(i + 1) % pa.points.len()];
+            if let Some(&[c1, c2]) = pa.curves.get(&pa.edges[i]) {
+                let pts = fashioncraft::garment::curves::flatten([a, c1, c2, b], 1e-6).unwrap();
+                dense_pa.extend_from_slice(&pts[..pts.len() - 1]);
+            } else {
+                dense_pa.push(a);
+            }
+        }
+        let pb_verts: Vec<DVec2> = pb.points.iter().map(|p| *p + frame_shift).collect();
+        let d = gap(&pb_verts, &dense_pa);
+        assert!(
+            d <= 0.05 * MM,
+            "reimported size {size_name} vertex drifted {:.4} mm from graded curve (limit 0.05 mm)",
+            d / MM
+        );
+    }
+}
+
+/// With a `.rul` where every rule is zero in all sizes, none of the 98 interior curve
+/// grade points splits the curve: it keeps the piecewise cubic fit (<= 8 curve edges,
+/// <= 0.1 mm from the samples) and notes the 98 ignored stationary points.
+#[test]
+fn dense_curve_rules_with_zero_growth_do_not_split_curve() {
+    let (dxf_text, curve) = dense_graded_s_curve_dxf();
+    let rul_text = "\
+AUTHOR: Handmade;Test;1.0
+CREATION DATE: 12-12-2026
+CREATION TIME: 12:00
+UNITS: METRIC
+GRADE RULE TABLE: DENSE_CURVE
+NUMBER OF SIZES: 3
+SIZE LIST: S M L
+SAMPLE SIZE: M
+RULE: DELTA 1
+0.00, 0.00 0.00, 0.00 0.00, 0.00
+RULE: DELTA 2
+0.00, 0.00 0.00, 0.00 0.00, 0.00
+RULE: DELTA 3
+0.00, 0.00 0.00, 0.00 0.00, 0.00
+RULE: DELTA 4
+0.00, 0.00 0.00, 0.00 0.00, 0.00
+RULE: DELTA 10
+0.00, 0.00 0.00, 0.00 0.00, 0.00
+RULE: DELTA 20
+0.00, 0.00 0.00, 0.00 0.00, 0.00
+END
+";
+    let file = dxf_aama::read(&dxf_text, ReadOptions::default()).unwrap();
+    let table = rul::read(rul_text).unwrap();
+
+    let ungraded = dxf_aama::template::convert(&file.pieces[0]).unwrap();
+    let converted = dxf_aama::template::convert_with_rules(&file.pieces[0], Some(&table)).unwrap();
+    let curve_edges = converted.polygon.points.len().saturating_sub(3);
+    assert!(
+        curve_edges <= 8,
+        "zero-growth rules must not split the S-curve; expected <= 8 curve edges, got {curve_edges}"
+    );
+    assert_eq!(
+        converted.polygon.points.len(),
+        ungraded.polygon.points.len(),
+        "zero-growth rules must produce the exact same splits as no .rul"
+    );
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("98") && n.to_lowercase().contains("grade")),
+        "expected note reporting 98 ignored stationary grade points, got {:?}",
+        converted.notes
+    );
+
+    // Sample-to-curve distance <= 0.1 mm.
+    let sew = &file.pieces[0].cut.points;
+    let lo = sew
+        .iter()
+        .fold(DVec2::splat(f64::INFINITY), |m, p| m.min(*p));
+    let hi = sew
+        .iter()
+        .fold(DVec2::splat(f64::NEG_INFINITY), |m, p| m.max(*p));
+    let to_mat = |(x_mm, y_mm): (f64, f64)| DVec2::new(x_mm * MM - lo.x, hi.y - y_mm * MM);
+    let curve_mat: Vec<DVec2> = curve.iter().map(|&pt| to_mat(pt)).collect();
+    let poly = &converted.polygon;
+    let mut dense = vec![];
+    for i in 0..poly.points.len() {
+        let a = poly.points[i];
+        let b = poly.points[(i + 1) % poly.points.len()];
+        if let Some(&[c1, c2]) = poly.curves.get(&poly.edges[i]) {
+            let pts = fashioncraft::garment::curves::flatten([a, c1, c2, b], 1e-6).unwrap();
+            dense.extend_from_slice(&pts[..pts.len() - 1]);
+        } else {
+            dense.push(a);
+        }
+    }
+    let worst = gap(&curve_mat, &dense);
+    assert!(
+        worst <= 0.1 * MM,
+        "zero-growth S-curve sample error {:.4} mm exceeds 0.1 mm",
+        worst / MM
+    );
+
+    // Prepare + attach succeeds and every size matches the base size.
+    let mut target = tshirt(&TshirtMeasurements::default(), 0).unwrap();
+    target.panels.clear();
+    target.seams.clear();
+    let fabric = target.fabrics[0].id.clone();
+    let mut imported = dxf_aama::template::prepare_with_rules(
+        &target,
+        &file,
+        &[0],
+        &fabric,
+        Default::default(),
+        glam::DVec3::ZERO,
+        Some(&table),
+    )
+    .unwrap()
+    .template;
+    let ids: Vec<String> = imported.panels.iter().map(|p| p.id.clone()).collect();
+    dxf::attach(&mut imported, &file, &[0], &ids, &table).unwrap();
+    let base_outline = outline(polygon(&imported, &ids[0]));
+    for size_name in ["S", "M", "L"] {
+        let sid = size_id(&imported, size_name);
+        let sized_poly = apply::panel_in_size(&imported, &ids[0], &sid)
+            .unwrap()
+            .unwrap()
+            .polygon;
+        let d = gap(&base_outline, &outline(&sized_poly));
+        assert!(
+            d <= 1e-9,
+            "zero-growth size {size_name} moved by {:.6} mm",
+            d / MM
         );
     }
 }

@@ -12,6 +12,7 @@ use crate::{
     garment::{
         GarmentTemplate, curvefit, curves,
         domain::{Hole, InternalLine},
+        grading::rul::RuleTable,
         markings::{self, MAX_ALLOWANCE_M, MAX_NOTCH_LENGTH_M, Notch, NotchKind},
         meshing::MeshingSettings,
         polygon::PolygonPattern,
@@ -718,8 +719,15 @@ fn distance_to(p: DVec2, ring: &[DVec2]) -> f64 {
 }
 
 /// One piece as panel geometry: the sew line as outline, allowances from the cut line,
-/// notches placed back on their boundaries, the grain from its line.
+/// notches placed back on their boundaries, the grain from its line. Without a rule table,
+/// outline grade-rule points do not split curves.
 pub fn convert(piece: &Piece) -> Result<Converted, String> {
+    convert_with_rules(piece, None)
+}
+
+/// One piece as panel geometry, splitting outline curves only at turn points and at outline
+/// grade-rule points whose rule actually moves in some size of `rules`.
+pub fn convert_with_rules(piece: &Piece, rules: Option<&RuleTable>) -> Result<Converted, String> {
     let mut notes = vec![];
     let sew = piece.sew_line();
     let (lo, hi) = sew.points.iter().fold(
@@ -731,18 +739,21 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
     if outline.len() < 3 {
         return Err("The outline has fewer than three points".into());
     }
-    // Every outline grade-rule point used by `grading::dxf::attach` (layer 14 when a
-    // separate sew line exists, else layer 1) is a mandatory split point, just like a turn
-    // point, so each rule grades an exact boundary endpoint instead of being approximated by
-    // a single least-squares curve bump.
+    // Split at outline grade-rule points (layer 14 when a separate sew line exists, else
+    // layer 1) ONLY when a rule table is provided and the point's rule moves in at least one
+    // size. Without a `.rul` table, or when a rule has zero growth in all sizes, keep the
+    // piecewise cubic fit between turn points and record how many were ignored.
     const GRADE_SPLIT_TOL_M: f64 = 0.05e-3;
-    let outline_grade_layer = if piece.sew.is_some() {
-        super::layer::SEW
-    } else {
-        super::layer::BOUNDARY
-    };
+    let orig_turns = turns.clone();
+    let mut moving_grade_vertices = BTreeSet::new();
+    let mut stationary_grade_vertices = BTreeSet::new();
     for gp in &piece.grade_points {
-        if gp.layer != outline_grade_layer {
+        let on_outline_layer = if piece.sew.is_some() {
+            gp.layer == super::layer::SEW
+        } else {
+            matches!(gp.layer, super::layer::BOUNDARY | super::layer::SEW)
+        };
+        if !on_outline_layer {
             continue;
         }
         let at = frame.map(gp.at);
@@ -753,7 +764,29 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             && d <= GRADE_SPLIT_TOL_M
         {
-            turns[i] = true;
+            if orig_turns[i] {
+                continue;
+            }
+            if rules.is_some_and(|table| table.rule_moves(gp.rule)) {
+                turns[i] = true;
+                moving_grade_vertices.insert(i);
+            } else {
+                stationary_grade_vertices.insert(i);
+            }
+        }
+    }
+    let ignored_grade_points = stationary_grade_vertices
+        .difference(&moving_grade_vertices)
+        .count();
+    if ignored_grade_points > 0 {
+        if rules.is_some() {
+            notes.push(format!(
+                "{ignored_grade_points} outline grade-rule point(s) did not move in any size; ignored for curve splitting"
+            ));
+        } else {
+            notes.push(format!(
+                "{ignored_grade_points} outline grade-rule point(s) ignored for curve splitting (no grade rule table)"
+            ));
         }
     }
     if !turns[0]
@@ -1030,11 +1063,13 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
 
     // Internal lines inside the outline; at most 64 points each. An open line endpoint that
     // falls on the outline or a cutout rim is pulled inward along the line (1 mm, or 10 % for
-    // lines shorter than 10 mm). Any line that still fails compile's domain validation is left
-    // out with a note naming the line.
+    // lines shorter than 10 mm). Any line that still fails compile's domain validation or
+    // passes within 0.1 mm (`MIN_LINE_CLEARANCE_M`) of the outline, a cutout, or another
+    // internal line is left out with a note naming the line.
     const INTERNAL_END_TOUCH_M: f64 = 0.00015;
     const INTERNAL_INSET_M: f64 = 0.001;
     const INTERNAL_SHORT_M: f64 = 0.010;
+    let mut accepted_line_samples: Vec<Vec<DVec2>> = vec![];
     for (k, line) in piece.internal.iter().enumerate() {
         let mut points: Vec<DVec2> = line.points.iter().map(|p| frame.map(*p)).collect();
         if points.len() >= 2 {
@@ -1095,6 +1130,24 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
             notes.push(format!("Internal line {} left out: {reason}", k + 1));
             continue;
         }
+        let candidate_samples = polygon.lines.last().unwrap().samples()?;
+        let min_gap = min_internal_line_clearance(
+            &candidate_samples,
+            &outer,
+            &polygon.holes,
+            &accepted_line_samples,
+        );
+        if min_gap < MIN_LINE_CLEARANCE_M {
+            polygon.lines.pop();
+            notes.push(format!(
+                "Internal line {} left out: An internal line is too close ({:.4} mm) to an outline or another line (minimum {:.1} mm)",
+                k + 1,
+                min_gap * 1000.,
+                MIN_LINE_CLEARANCE_M * 1000.
+            ));
+            continue;
+        }
+        accepted_line_samples.push(candidate_samples);
         if trimmed > 0. {
             notes.push(format!(
                 "Internal line {} shortened by {:.2} mm to stay inside the piece",
@@ -1189,6 +1242,54 @@ pub fn convert(piece: &Piece) -> Result<Converted, String> {
         size: hi - lo,
         notes,
     })
+}
+
+/// Minimum clearance (0.1 mm) enforced by the DXF importer between an imported internal
+/// line and any outline, cutout, or other internal line. Shared `domain::validate` only
+/// forbids touching or crossing so existing saved patterns remain compatible.
+const MIN_LINE_CLEARANCE_M: f64 = 0.0001;
+
+fn segment_segment_distance(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> f64 {
+    super::read::segment_distance(a, c, d)
+        .min(super::read::segment_distance(b, c, d))
+        .min(super::read::segment_distance(c, a, b))
+        .min(super::read::segment_distance(d, a, b))
+}
+
+/// Minimum distance from `candidate` segments to `outer`, `holes`, and `existing_lines`.
+/// Assumes `domain::validate` already rejected intersecting segments.
+fn min_internal_line_clearance(
+    candidate: &[DVec2],
+    outer: &[DVec2],
+    holes: &[Hole],
+    existing_lines: &[Vec<DVec2>],
+) -> f64 {
+    let mut min_gap = f64::INFINITY;
+    let check_pair = |a: DVec2, b: DVec2, p: DVec2, q: DVec2, min_gap: &mut f64| {
+        if a.min(b).x > p.max(q).x + MIN_LINE_CLEARANCE_M
+            || p.min(q).x > a.max(b).x + MIN_LINE_CLEARANCE_M
+            || a.min(b).y > p.max(q).y + MIN_LINE_CLEARANCE_M
+            || p.min(q).y > a.max(b).y + MIN_LINE_CLEARANCE_M
+        {
+            return;
+        }
+        *min_gap = (*min_gap).min(segment_segment_distance(a, b, p, q));
+    };
+    for seg in candidate.windows(2) {
+        let (a, b) = (seg[0], seg[1]);
+        for ring in std::iter::once(outer).chain(holes.iter().map(|h| h.points.as_slice())) {
+            let m = ring.len();
+            for i in 0..m {
+                check_pair(a, b, ring[i], ring[(i + 1) % m], &mut min_gap);
+            }
+        }
+        for prev in existing_lines {
+            for w in prev.windows(2) {
+                check_pair(a, b, w[0], w[1], &mut min_gap);
+            }
+        }
+    }
+    min_gap
 }
 
 /// Pull the start of an open polyline inward by `distance` metres along the polyline itself.
@@ -1322,6 +1423,20 @@ pub fn prepare(
     meshing: MeshingSettings,
     origin: DVec3,
 ) -> Result<Edit, String> {
+    prepare_with_rules(source, file, selected, fabric, meshing, origin, None)
+}
+
+/// Add the chosen pieces as new panels, splitting outline curves only at moving grade-rule
+/// points from `rules` (in addition to turn points).
+pub fn prepare_with_rules(
+    source: &GarmentTemplate,
+    file: &PatternFile,
+    selected: &[usize],
+    fabric: &str,
+    meshing: MeshingSettings,
+    origin: DVec3,
+    rules: Option<&RuleTable>,
+) -> Result<Edit, String> {
     meshing.validate()?;
     if !origin.is_finite() {
         return Err("Import placement must be finite".into());
@@ -1348,7 +1463,8 @@ pub fn prepare(
             return Err("A piece was selected twice".into());
         }
         let piece = file.pieces.get(index).ok_or("Stale piece selection")?;
-        let converted = convert(piece).map_err(|e| format!("{}: {e}", piece.name))?;
+        let converted =
+            convert_with_rules(piece, rules).map_err(|e| format!("{}: {e}", piece.name))?;
         let mut polygon = converted.polygon;
         polygon.meshing = Some(meshing.clone());
         let mut serial = 1;

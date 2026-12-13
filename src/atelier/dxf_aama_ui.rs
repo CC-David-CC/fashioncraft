@@ -312,6 +312,14 @@ impl ImportUi {
         }
     }
 
+    fn active_rules(&self) -> Option<&RuleTable> {
+        if self.use_rules {
+            self.rules.as_ref().and_then(|(_, r)| r.as_ref().ok())
+        } else {
+            None
+        }
+    }
+
     fn refresh(&mut self) {
         self.file = None;
         self.reviews.clear();
@@ -334,7 +342,12 @@ impl ImportUi {
         })();
         match result {
             Ok(file) => {
-                self.reviews = file.pieces.iter().map(convert::convert).collect();
+                let rules = self.active_rules();
+                self.reviews = file
+                    .pieces
+                    .iter()
+                    .map(|p| convert::convert_with_rules(p, rules))
+                    .collect();
                 self.selected = (0..file.pieces.len())
                     .filter(|i| self.reviews[*i].is_ok())
                     .collect();
@@ -356,7 +369,8 @@ impl ImportUi {
         }
         let file = self.file.as_ref().ok_or("No reviewed file")?;
         let selected: Vec<usize> = self.selected.iter().copied().collect();
-        let mut edit = convert::prepare(
+        let active_rules = self.active_rules();
+        let mut edit = convert::prepare_with_rules(
             template,
             file,
             &selected,
@@ -366,11 +380,10 @@ impl ImportUi {
                 ..Default::default()
             },
             origin,
+            active_rules,
         )?;
         // The grade rules beside the file grade the new pieces.
-        if self.use_rules
-            && let Some((_, Ok(table))) = &self.rules
-        {
+        if let Some(table) = active_rules {
             let ids: Vec<String> = edit.template.panels[template.panels.len()..]
                 .iter()
                 .map(|p| p.id.clone())
@@ -445,6 +458,7 @@ impl ImportUi {
                     ui.colored_label(egui::Color32::LIGHT_RED, error);
                 }
                 if let Some(file) = &self.file {
+                    let mut rules_toggled = false;
                     ui.label(format!(
                         "{} · {} · {} {}",
                         file.dialect.label(),
@@ -482,6 +496,9 @@ impl ImportUi {
                                 ),
                             );
                             named(ui, &r, "aama.rules");
+                            if r.changed() {
+                                rules_toggled = true;
+                            }
                             for note in &table.notes {
                                 ui.colored_label(egui::Color32::YELLOW, note);
                             }
@@ -587,6 +604,21 @@ impl ImportUi {
                                 .on_hover_text(text);
                         }
                     });
+                    if rules_toggled {
+                        let rules = if self.use_rules {
+                            self.rules.as_ref().and_then(|(_, r)| r.as_ref().ok())
+                        } else {
+                            None
+                        };
+                        self.reviews = file
+                            .pieces
+                            .iter()
+                            .map(|p| convert::convert_with_rules(p, rules))
+                            .collect();
+                        self.selected
+                            .retain(|&i| self.reviews.get(i).is_some_and(Result::is_ok));
+                        self.acknowledged = false;
+                    }
                 }
                 ui.horizontal(|ui| {
                     ui.label(tr("Mesh spacing (mm, 3–500)"));

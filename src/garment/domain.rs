@@ -84,32 +84,6 @@ pub fn inside(p: DVec2, points: &[DVec2]) -> bool {
     }
     yes
 }
-/// Minimum clearance (0.1 mm) between an internal line and any outline, hole, or other
-/// internal line. Below this gap, constrained Delaunay refinement (`min_angle = 25°`,
-/// `max_vertices = 20_000`) can exhaust its vertex budget on narrow parallel or acute gaps,
-/// or emit triangles below the `1e-14 m²` degenerate-triangle floor in `PolygonPattern::build`.
-pub const MIN_LINE_CLEARANCE_M: f64 = 0.0001;
-
-fn point_segment_distance(p: DVec2, a: DVec2, b: DVec2) -> f64 {
-    let d = b - a;
-    let len2 = d.length_squared();
-    if len2 <= 1e-30 {
-        return p.distance(a);
-    }
-    let t = ((p - a).dot(d) / len2).clamp(0., 1.);
-    p.distance(a + d * t)
-}
-
-fn segment_segment_distance(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> f64 {
-    if intersects(a, b, c, d) {
-        return 0.;
-    }
-    point_segment_distance(a, c, d)
-        .min(point_segment_distance(b, c, d))
-        .min(point_segment_distance(c, a, b))
-        .min(point_segment_distance(d, a, b))
-}
-
 fn intersects(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> bool {
     let eps = 1e-12;
     if a.min(b).x > c.max(d).x + eps
@@ -231,49 +205,18 @@ pub fn validate(poly: &PolygonPattern, outer: &[DVec2]) -> Result<(), String> {
             return Err("The internal line must stay inside the fabric".into());
         }
         for [a, b] in segments(&points, false) {
-            let mut min_gap = f64::INFINITY;
-            for c in &contours {
-                for [p, q] in segments(c, true) {
-                    if a.min(b).x > p.max(q).x + MIN_LINE_CLEARANCE_M
-                        || p.min(q).x > a.max(b).x + MIN_LINE_CLEARANCE_M
-                        || a.min(b).y > p.max(q).y + MIN_LINE_CLEARANCE_M
-                        || p.min(q).y > a.max(b).y + MIN_LINE_CLEARANCE_M
-                    {
-                        continue;
-                    }
-                    if intersects(a, b, p, q) {
-                        return Err(
-                            "An internal line must not touch or cross an outline or another line"
-                                .into(),
-                        );
-                    }
-                    min_gap = min_gap.min(segment_segment_distance(a, b, p, q));
-                }
-            }
-            for p in &paths {
-                for [c, d] in segments(p, false) {
-                    if a.min(b).x > c.max(d).x + MIN_LINE_CLEARANCE_M
-                        || c.min(d).x > a.max(b).x + MIN_LINE_CLEARANCE_M
-                        || a.min(b).y > c.max(d).y + MIN_LINE_CLEARANCE_M
-                        || c.min(d).y > a.max(b).y + MIN_LINE_CLEARANCE_M
-                    {
-                        continue;
-                    }
-                    if intersects(a, b, c, d) {
-                        return Err(
-                            "An internal line must not touch or cross an outline or another line"
-                                .into(),
-                        );
-                    }
-                    min_gap = min_gap.min(segment_segment_distance(a, b, c, d));
-                }
-            }
-            if min_gap < MIN_LINE_CLEARANCE_M {
-                return Err(format!(
-                    "An internal line is too close ({:.4} mm) to an outline or another line (minimum {:.1} mm)",
-                    min_gap * 1000.,
-                    MIN_LINE_CLEARANCE_M * 1000.
-                ));
+            if contours.iter().any(|c| {
+                segments(c, true)
+                    .iter()
+                    .any(|[c, d]| intersects(a, b, *c, *d))
+            }) || paths.iter().any(|p| {
+                segments(p, false)
+                    .iter()
+                    .any(|[c, d]| intersects(a, b, *c, *d))
+            }) {
+                return Err(
+                    "An internal line must not touch or cross an outline or another line".into(),
+                );
             }
         }
         paths.push(points);
