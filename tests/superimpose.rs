@@ -996,3 +996,621 @@ fn superimpose_panel_preserves_tubular_cuff_on_ring_seam() {
         );
     }
 }
+
+#[test]
+fn superimpose_panel_brings_distant_large_curved_seams_onto_target() {
+    use std::collections::BTreeSet;
+
+    let axis = DVec3::new(0., 1.0, 0.);
+    let y_top = 1.30;
+    let margin = 0.006;
+
+    // 1..3: single-edge curved top seams (30 cm facing, 36 cm neck/waist facing, 40 cm yoke)
+    // on an R = 0.20 m cylinder, each starting flat 40 cm off to the right.
+    // Bounds match fbca420 (gap <= fbca420 + 2 mm, min area >= min(0.5, fbca420), strain <= fbca420 + 5%).
+    struct EdgeCase {
+        name: &'static str,
+        w: f64,
+        target_h: f64,
+        moved_h: f64,
+        r: f64,
+        gap_lim: f64,
+        area_lim: f64,
+        strain_lim: f64,
+    }
+    let edge_cases = [
+        EdgeCase {
+            name: "facing_30cm",
+            w: 0.30,
+            target_h: 0.36,
+            moved_h: 0.08,
+            r: 0.20,
+            gap_lim: 0.0166,
+            area_lim: 0.50,
+            strain_lim: 0.55,
+        },
+        EdgeCase {
+            name: "facing_36cm",
+            w: 0.36,
+            target_h: 0.36,
+            moved_h: 0.08,
+            r: 0.20,
+            gap_lim: 0.0235,
+            area_lim: 0.41,
+            strain_lim: 0.58,
+        },
+        EdgeCase {
+            name: "yoke_40cm",
+            w: 0.40,
+            target_h: 0.36,
+            moved_h: 0.12,
+            r: 0.20,
+            gap_lim: 0.0308,
+            area_lim: 0.31,
+            strain_lim: 0.73,
+        },
+    ];
+
+    for EdgeCase {
+        name,
+        w,
+        target_h,
+        moved_h,
+        r,
+        gap_lim,
+        area_lim,
+        strain_lim,
+    } in edge_cases
+    {
+        let mut s = seam("top_seam", "target", "top", "moved", "top");
+        s.reverse_b = false;
+        let template = two_piece_template(
+            w,
+            target_h,
+            Placement::default(),
+            w,
+            moved_h,
+            Placement {
+                translation: DVec3::new(0.60, 1.25, 0.10),
+                rotation_degrees: DVec3::ZERO,
+            },
+            vec![s],
+        );
+        let garment = template.compile().unwrap();
+        let target_range = &garment.panels[0];
+        let moved_range = &garment.panels[1];
+        let mut x = garment.initial_state.x.clone();
+        wrap_on_cylinder(
+            &mut x,
+            &garment.mesh.uv,
+            target_range.vertices.clone(),
+            w,
+            r,
+            axis,
+            y_top,
+        );
+        let target_tris: Vec<[usize; 3]> = garment.mesh.triangles[target_range.triangles.clone()]
+            .iter()
+            .map(|t| t.vertices)
+            .collect();
+        let moved_tris: Vec<[usize; 3]> = garment.mesh.triangles[moved_range.triangles.clone()]
+            .iter()
+            .map(|t| t.vertices)
+            .collect();
+        let partners: BTreeSet<&str> = ["target"].into_iter().collect();
+
+        for over in [true, false] {
+            let laid = transfer::superimpose_panel(
+                &template, &garment, &x, "moved", &partners, axis, over, margin,
+            )
+            .unwrap();
+            let expected_sign = if over { 1.0 } else { -1.0 };
+            let wrong_side = laid
+                .iter()
+                .filter(|&&p| {
+                    let (_, signed) = signed_distance_to_surface(p, &x, &target_tris, -1.0);
+                    signed * expected_sign <= 0.0
+                })
+                .count();
+            let mut x2 = x.clone();
+            for (v, p) in moved_range.vertices.clone().zip(&laid) {
+                x2[v] = *p;
+            }
+            let max_seam_gap = garment.seams[0]
+                .probes
+                .iter()
+                .map(|probe| probe.gap(&x2).length())
+                .fold(0.0_f64, f64::max);
+            let mut worst_strain = 0.0_f64;
+            let mut min_area_ratio = f64::INFINITY;
+            for t in &moved_tris {
+                for k in 0..3 {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    let rest = garment.mesh.uv[a].distance(garment.mesh.uv[b]);
+                    let now = x2[a].distance(x2[b]);
+                    worst_strain = worst_strain.max((now / rest - 1.).abs());
+                }
+                let rest_a = 0.5
+                    * (garment.mesh.uv[t[1]] - garment.mesh.uv[t[0]])
+                        .perp_dot(garment.mesh.uv[t[2]] - garment.mesh.uv[t[0]])
+                        .abs();
+                let now_a = 0.5 * (x2[t[1]] - x2[t[0]]).cross(x2[t[2]] - x2[t[0]]).length();
+                min_area_ratio = min_area_ratio.min(now_a / rest_a);
+            }
+            let mut state = garment.initial_state.clone();
+            state.x = x2;
+            VbdSolver::new(Arc::new(garment.clone()), None, &state).unwrap_or_else(|e| {
+                panic!("{name} over={over}: VbdSolver::new rejected state: {e}")
+            });
+            assert_eq!(
+                wrong_side,
+                0,
+                "{name} over={over}: {wrong_side}/{} vertices landed on wrong side (seam gap {:.1} mm, strain {:.1} %, min area {:.3})",
+                laid.len(),
+                max_seam_gap * 1e3,
+                worst_strain * 100.,
+                min_area_ratio,
+            );
+            assert!(
+                max_seam_gap <= gap_lim,
+                "{name} over={over}: seam gap {:.1} mm > {:.1} mm (strain {:.1} %, min area {:.3})",
+                max_seam_gap * 1e3,
+                gap_lim * 1e3,
+                worst_strain * 100.,
+                min_area_ratio,
+            );
+            assert!(
+                min_area_ratio >= area_lim,
+                "{name} over={over}: min area ratio {:.3} < {:.3} (seam gap {:.1} mm, strain {:.1} %)",
+                min_area_ratio,
+                area_lim,
+                max_seam_gap * 1e3,
+                worst_strain * 100.,
+            );
+            assert!(
+                worst_strain <= strain_lim,
+                "{name} over={over}: worst edge strain {:.1} % > {:.1} % (seam gap {:.1} mm, min area {:.3})",
+                worst_strain * 100.,
+                strain_lim * 100.,
+                max_seam_gap * 1e3,
+                min_area_ratio,
+            );
+        }
+    }
+
+    // 4: 30 x 20 cm U-pocket sewn on 3 sides to an internal U-line on R = 0.17 m, starting 40 cm away.
+    let (target_w, target_h, r) = (0.40, 0.36, 0.17);
+    let pocket_u = InternalLine {
+        id: "pocket_u".into(),
+        points: vec![
+            DVec2::new(0.05, 0.08),
+            DVec2::new(0.05, 0.28),
+            DVec2::new(0.35, 0.28),
+            DVec2::new(0.35, 0.08),
+        ],
+        tangents: vec![DVec2::ZERO; 4],
+        closed: false,
+        group: None,
+    };
+    let mut pocket_template = GarmentTemplate::two_panel_demo();
+    pocket_template.version = 2;
+    pocket_template.panels = vec![
+        panel(
+            "target",
+            target_w,
+            target_h,
+            Placement::default(),
+            vec![pocket_u],
+        ),
+        panel(
+            "pocket",
+            0.30,
+            0.20,
+            Placement {
+                translation: DVec3::new(0.60, 1.25, 0.10),
+                rotation_degrees: DVec3::ZERO,
+            },
+            vec![],
+        ),
+    ];
+    pocket_template.seams = vec![SeamSpec {
+        id: "pocket_seam".into(),
+        a: BoundaryRef {
+            reversed: false,
+            panel: "target".into(),
+            side: Side::Top,
+            edge: Some("pocket_u".into()),
+            range: [0., 1.],
+        },
+        b: BoundaryRef {
+            reversed: true,
+            panel: "pocket".into(),
+            side: Side::Top,
+            edge: Some("left".into()),
+            range: [0., 1.],
+        },
+        a_tail: vec![],
+        b_tail: vec![
+            BoundaryRef {
+                reversed: true,
+                panel: "pocket".into(),
+                side: Side::Top,
+                edge: Some("bottom".into()),
+                range: [0., 1.],
+            },
+            BoundaryRef {
+                reversed: true,
+                panel: "pocket".into(),
+                side: Side::Top,
+                edge: Some("right".into()),
+                range: [0., 1.],
+            },
+        ],
+        reverse_b: false,
+        notches: vec![],
+        stiffness: DEFAULT_SEAM_STIFFNESS,
+        allow_ease: false,
+    }];
+    let pocket_garment = pocket_template.compile().unwrap();
+    let mut px = pocket_garment.initial_state.x.clone();
+    wrap_on_cylinder(
+        &mut px,
+        &pocket_garment.mesh.uv,
+        pocket_garment.panels[0].vertices.clone(),
+        target_w,
+        r,
+        axis,
+        y_top,
+    );
+    let pocket_target_tris: Vec<[usize; 3]> = pocket_garment.mesh.triangles
+        [pocket_garment.panels[0].triangles.clone()]
+    .iter()
+    .map(|t| t.vertices)
+    .collect();
+    let pocket_tris: Vec<[usize; 3]> = pocket_garment.mesh.triangles
+        [pocket_garment.panels[1].triangles.clone()]
+    .iter()
+    .map(|t| t.vertices)
+    .collect();
+    let partners: BTreeSet<&str> = ["target"].into_iter().collect();
+
+    for over in [true, false] {
+        let laid = transfer::superimpose_panel(
+            &pocket_template,
+            &pocket_garment,
+            &px,
+            "pocket",
+            &partners,
+            axis,
+            over,
+            margin,
+        )
+        .unwrap();
+        let expected_sign = if over { 1.0 } else { -1.0 };
+        let wrong_side = laid
+            .iter()
+            .filter(|&&p| {
+                let (_, signed) = signed_distance_to_surface(p, &px, &pocket_target_tris, -1.0);
+                signed * expected_sign <= 0.0
+            })
+            .count();
+        let mut px2 = px.clone();
+        for (v, p) in pocket_garment.panels[1].vertices.clone().zip(&laid) {
+            px2[v] = *p;
+        }
+        let max_seam_gap = pocket_garment.seams[0]
+            .probes
+            .iter()
+            .map(|probe| probe.gap(&px2).length())
+            .fold(0.0_f64, f64::max);
+        let mut worst_strain = 0.0_f64;
+        let mut min_area_ratio = f64::INFINITY;
+        for t in &pocket_tris {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                let rest = pocket_garment.mesh.uv[a].distance(pocket_garment.mesh.uv[b]);
+                let now = px2[a].distance(px2[b]);
+                worst_strain = worst_strain.max((now / rest - 1.).abs());
+            }
+            let rest_a = 0.5
+                * (pocket_garment.mesh.uv[t[1]] - pocket_garment.mesh.uv[t[0]])
+                    .perp_dot(pocket_garment.mesh.uv[t[2]] - pocket_garment.mesh.uv[t[0]])
+                    .abs();
+            let now_a = 0.5
+                * (px2[t[1]] - px2[t[0]])
+                    .cross(px2[t[2]] - px2[t[0]])
+                    .length();
+            min_area_ratio = min_area_ratio.min(now_a / rest_a);
+        }
+        let mut state = pocket_garment.initial_state.clone();
+        state.x = px2;
+        VbdSolver::new(Arc::new(pocket_garment.clone()), None, &state).unwrap_or_else(|e| {
+            panic!("u_pocket_30x20 over={over}: VbdSolver::new rejected state: {e}")
+        });
+        assert_eq!(
+            wrong_side,
+            0,
+            "u_pocket_30x20 over={over}: {wrong_side}/{} vertices on wrong side (seam gap {:.1} mm, strain {:.1} %, min area {:.3})",
+            laid.len(),
+            max_seam_gap * 1e3,
+            worst_strain * 100.,
+            min_area_ratio,
+        );
+        assert!(
+            max_seam_gap <= 0.0256,
+            "u_pocket_30x20 over={over}: seam gap {:.1} mm > 25.6 mm (strain {:.1} %, min area {:.3})",
+            max_seam_gap * 1e3,
+            worst_strain * 100.,
+            min_area_ratio,
+        );
+        assert!(
+            min_area_ratio >= 0.47,
+            "u_pocket_30x20 over={over}: min area ratio {:.3} < 0.47 (seam gap {:.1} mm, strain {:.1} %)",
+            min_area_ratio,
+            max_seam_gap * 1e3,
+            worst_strain * 100.,
+        );
+        assert!(
+            worst_strain <= 1.06,
+            "u_pocket_30x20 over={over}: worst edge strain {:.1} % > 106 % (seam gap {:.1} mm, min area {:.3})",
+            worst_strain * 100.,
+            max_seam_gap * 1e3,
+            min_area_ratio,
+        );
+    }
+}
+
+#[test]
+fn superimpose_panel_brings_tubular_cuff_from_30_60_100_mm_below_hem() {
+    use std::collections::BTreeSet;
+
+    let (w, h_sleeve, h_cuff) = (0.30, 0.25, 0.08);
+    let span = std::f64::consts::TAU * 0.97;
+    let r = w / span;
+    let centre = DVec3::new(0.30, 0., 0.);
+    let axis = DVec3::new(0., 1.0, 0.);
+    let y_top = 1.30;
+    let margin = 0.006;
+
+    let mut template = GarmentTemplate::two_panel_demo();
+    template.version = 2;
+    template.panels = vec![
+        panel("sleeve", w, h_sleeve, Placement::default(), vec![]),
+        panel("cuff", w, h_cuff, Placement::default(), vec![]),
+    ];
+    template.seams = vec![seam("cuff-attach", "sleeve", "bottom", "cuff", "top")];
+    let garment = template.compile().unwrap();
+    let (sleeve, cuff) = (&garment.panels[0], &garment.panels[1]);
+    let uv = &garment.mesh.uv;
+    let wrap = |u: DVec2, top: f64, radius: f64| {
+        let theta = u.x / w * span;
+        DVec3::new(
+            centre.x + radius * theta.sin(),
+            top - u.y,
+            centre.z + radius * theta.cos(),
+        )
+    };
+    let cuff_tris: Vec<[usize; 3]> = garment.mesh.triangles[cuff.triangles.clone()]
+        .iter()
+        .map(|t| t.vertices)
+        .collect();
+    let partners: BTreeSet<&str> = ["sleeve"].into_iter().collect();
+
+    for drop_mm in [30.0_f64, 60.0, 100.0] {
+        let mut x = garment.initial_state.x.clone();
+        for v in sleeve.vertices.clone() {
+            x[v] = wrap(uv[v], y_top, r);
+        }
+        for v in cuff.vertices.clone() {
+            x[v] = wrap(uv[v], y_top - h_sleeve - drop_mm * 1e-3, r);
+        }
+        for over in [true, false] {
+            let laid = transfer::superimpose_panel(
+                &template, &garment, &x, "cuff", &partners, axis, over, margin,
+            )
+            .unwrap();
+            let mut x2 = x.clone();
+            for (v, p) in cuff.vertices.clone().zip(&laid) {
+                x2[v] = *p;
+            }
+            let mut worst_edge_strain = 0.0_f64;
+            let mut min_area_ratio = f64::INFINITY;
+            for t in &cuff_tris {
+                for k in 0..3 {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    let rest = uv[a].distance(uv[b]);
+                    let now = x2[a].distance(x2[b]);
+                    worst_edge_strain = worst_edge_strain.max((now / rest - 1.).abs());
+                }
+                let rest_area = 0.5 * (uv[t[1]] - uv[t[0]]).perp_dot(uv[t[2]] - uv[t[0]]).abs();
+                let now_area = 0.5 * (x2[t[1]] - x2[t[0]]).cross(x2[t[2]] - x2[t[0]]).length();
+                min_area_ratio = min_area_ratio.min(now_area / rest_area);
+            }
+            let max_seam_gap = garment.seams[0]
+                .probes
+                .iter()
+                .map(|p| p.gap(&x2).length())
+                .fold(0.0_f64, f64::max);
+
+            let mut state = garment.initial_state.clone();
+            state.x = x2;
+            VbdSolver::new(Arc::new(garment.clone()), None, &state).unwrap_or_else(|e| {
+                panic!(
+                    "cuff drop={drop_mm:.0}mm over={over}: VbdSolver::new rejected start state: {e} (strain {:.1} %, min area {:.3}, seam gap {:.1} mm)",
+                    worst_edge_strain * 100.,
+                    min_area_ratio,
+                    max_seam_gap * 1e3,
+                )
+            });
+            assert!(
+                worst_edge_strain <= 0.50,
+                "cuff drop={drop_mm:.0}mm over={over}: worst edge strain {:.1} % > 50 %",
+                worst_edge_strain * 100.,
+            );
+            assert!(
+                min_area_ratio >= 0.5,
+                "cuff drop={drop_mm:.0}mm over={over}: min triangle area ratio {:.3} < 0.5",
+                min_area_ratio,
+            );
+            assert!(
+                max_seam_gap <= 0.025,
+                "cuff drop={drop_mm:.0}mm over={over}: max seam gap {:.1} mm > 25 mm",
+                max_seam_gap * 1e3,
+            );
+        }
+    }
+}
+
+#[test]
+fn superimpose_positions_coaxial_ring_around_sleeve_refines_interior_creases() {
+    let (w, h_sleeve) = (0.30, 0.25);
+    let span = std::f64::consts::TAU * 0.97;
+    let r = w / span; // ~4.92 cm
+    let centre = DVec3::new(0.30, 0., 0.);
+    let axis = DVec3::new(0., 1.0, 0.);
+    let y_top = 1.30;
+    let margin = 0.006;
+
+    let mut template = GarmentTemplate::two_panel_demo();
+    template.version = 2;
+    template.panels = vec![
+        panel("sleeve", w, h_sleeve, Placement::default(), vec![]),
+        panel("ring", w, 0.08, Placement::default(), vec![]),
+    ];
+    template.seams.clear();
+    let garment = template.compile().unwrap();
+    let (sleeve, ring) = (&garment.panels[0], &garment.panels[1]);
+    let uv = &garment.mesh.uv;
+    let mut x = garment.initial_state.x.clone();
+    for v in sleeve.vertices.clone() {
+        let theta = uv[v].x / w * span;
+        x[v] = DVec3::new(
+            centre.x + r * theta.sin(),
+            y_top - uv[v].y,
+            centre.z + r * theta.cos(),
+        );
+    }
+    let sleeve_tris: Vec<[usize; 3]> = garment.mesh.triangles[sleeve.triangles.clone()]
+        .iter()
+        .map(|t| t.vertices)
+        .collect();
+
+    // Coaxial ring of the 88-vertex cuff panel centered around the sleeve mid-height at 30, 60,
+    // and 100 mm radial clearance from the sleeve wall (no-seam path).
+    for radial_gap_mm in [30.0_f64, 60.0, 100.0] {
+        let rr = r + radial_gap_mm * 1e-3;
+        let moved: Vec<DVec3> = ring
+            .vertices
+            .clone()
+            .map(|v| {
+                let theta = uv[v].x / w * span;
+                DVec3::new(
+                    centre.x + rr * theta.sin(),
+                    y_top - 0.08 - uv[v].y,
+                    centre.z + rr * theta.cos(),
+                )
+            })
+            .collect();
+        for over in [true, false] {
+            let laid =
+                transfer::superimpose_positions(&moved, &x, &sleeve_tris, axis, over, margin);
+            let expected_sign = if over { 1.0 } else { -1.0 };
+            let mut max_err = 0.0_f64;
+            let mut wrong_side = 0usize;
+            for &p in &laid {
+                let (dist, signed) = signed_distance_to_surface(p, &x, &sleeve_tris, -1.0);
+                max_err = max_err.max((dist - margin).abs());
+                if signed * expected_sign <= 0.0 {
+                    wrong_side += 1;
+                }
+            }
+            assert_eq!(
+                wrong_side,
+                0,
+                "coaxial ring gap={radial_gap_mm:.0}mm over={over}: {wrong_side}/{} vertices on wrong side (max |dist-margin| {:.2} mm)",
+                laid.len(),
+                max_err * 1e3,
+            );
+            assert!(
+                max_err <= 0.0017,
+                "coaxial ring gap={radial_gap_mm:.0}mm over={over}: max |dist-margin| {:.2} mm > 1.70 mm",
+                max_err * 1e3,
+            );
+        }
+    }
+}
+
+#[test]
+fn superimpose_horizontal_target_uses_front_face_convention() {
+    use std::collections::BTreeSet;
+
+    let margin = 0.006;
+    let axis = DVec3::new(0., 1.0, 0.);
+
+    // An exactly horizontal panel rotated -90 deg around X maps local front face (0, 0, +1)
+    // (i.e. `-cross` in ClothCraft's `(u, -v, 0)` frame) to +y; +90 deg maps front face to -y.
+    // Its vote against the vertical axis is identically zero (inconclusive), so Over must still
+    // place points on the front-face side and Under on the back-face side, matching fbca420.
+    for (rot_x, expected_front_y) in [(-90.0_f64, 1.0_f64), (90.0_f64, -1.0_f64)] {
+        let target_placement = Placement {
+            translation: DVec3::new(0.0, 1.0, 0.0),
+            rotation_degrees: DVec3::new(rot_x, 0., 0.),
+        };
+        let moved_placement = Placement {
+            translation: DVec3::new(0.05, 1.02, 0.05),
+            rotation_degrees: DVec3::new(rot_x, 0., 0.),
+        };
+        let mut s = seam("horiz_seam", "target", "left", "moved", "left");
+        s.reverse_b = false;
+        let template = two_piece_template(
+            0.30,
+            0.30,
+            target_placement,
+            0.12,
+            0.30,
+            moved_placement,
+            vec![s],
+        );
+        let garment = template.compile().unwrap();
+        let x = &garment.initial_state.x;
+        let target_tris: Vec<[usize; 3]> = garment.mesh.triangles
+            [garment.panels[0].triangles.clone()]
+        .iter()
+        .map(|t| t.vertices)
+        .collect();
+        let moved_verts = garment.panels[1].vertices.clone();
+        let partners: BTreeSet<&str> = ["target"].into_iter().collect();
+
+        for over in [true, false] {
+            let expected_y = 1.0 + expected_front_y * if over { margin } else { -margin };
+
+            let laid_pos = transfer::superimpose_positions(
+                &x[moved_verts.clone()],
+                x,
+                &target_tris,
+                axis,
+                over,
+                margin,
+            );
+            for (idx, p) in laid_pos.iter().enumerate() {
+                assert!(
+                    (p.y - expected_y).abs() <= 1e-9,
+                    "superimpose_positions rot_x={rot_x} over={over} v={idx}: y={:.6} != expected {expected_y:.6}",
+                    p.y,
+                );
+            }
+
+            let laid_panel = transfer::superimpose_panel(
+                &template, &garment, x, "moved", &partners, axis, over, margin,
+            )
+            .unwrap();
+            for (idx, p) in laid_panel.iter().enumerate() {
+                assert!(
+                    (p.y - expected_y).abs() <= 1e-9,
+                    "superimpose_panel rot_x={rot_x} over={over} v={idx}: y={:.6} != expected {expected_y:.6}",
+                    p.y,
+                );
+            }
+        }
+    }
+}
