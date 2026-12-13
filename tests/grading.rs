@@ -2753,6 +2753,229 @@ fn synthetic_cad_curved_grading_fixture(
     }
 }
 
+/// Round 5 synthetic CAD fixture: layer-14 sew line coincides vertex-for-vertex with the
+/// layer-1 cut line (`d = 0`), turn corners carry rules on BOTH layers 1 and 14 (including a
+/// zero-growth rule on both layers at the far end of the curve), two interior curve points
+/// carry moving rules ONLY on layer 1 (deviating >= 5 mm from linear interpolation), and a
+/// slit notch on layer 4 carries its own grade rule inside the curved span.
+fn synthetic_cad_coincident_sew_layer1_interior_fixture() -> (SyntheticCadFixture, DVec2, [DVec2; 3])
+{
+    use std::fmt::Write as _;
+
+    let n_samples = 96usize;
+    let curve_mm: Vec<(f64, f64)> = (0..=n_samples)
+        .map(|k| {
+            let s = k as f64 / n_samples as f64;
+            let x = 586.0 * (1.0 - s);
+            let smooth = s * s * (3.0 - 2.0 * s);
+            let y = 400.0 + 220.0 * smooth
+                - 85.0 * (std::f64::consts::PI * s).sin() * (1.0 - s) * (1.0 - s)
+                + 28.0 * (2.0 * std::f64::consts::PI * s).sin() * s;
+            (x, y)
+        })
+        .collect();
+
+    let mut sew_mm = vec![(0.0, 0.0), (586.0, 0.0)];
+    sew_mm.extend_from_slice(&curve_mm);
+
+    // Corners: 0, 1, 2, and 2 + n_samples (the far end of the curve has a stationary rule
+    // on both layers 1 and 14).
+    // Interior curve points: 2 + 30 and 2 + 64 have rules ONLY on layer 1, deviating ~9.5..12 mm
+    // (>= 5 mm) from linear arc-length interpolation between corners 2 and 2 + n_samples.
+    let graded_raw: Vec<(usize, i64, bool, [DVec2; 3])> = vec![
+        (
+            0,
+            1,
+            true,
+            [
+                DVec2::new(10.0, 8.0) * MM,
+                DVec2::ZERO,
+                DVec2::new(-10.0, -8.0) * MM,
+            ],
+        ),
+        (
+            1,
+            2,
+            true,
+            [
+                DVec2::new(-10.0, 8.0) * MM,
+                DVec2::ZERO,
+                DVec2::new(10.0, -8.0) * MM,
+            ],
+        ),
+        (
+            2,
+            3,
+            true,
+            [
+                DVec2::new(-10.0, -4.0) * MM,
+                DVec2::ZERO,
+                DVec2::new(10.0, 4.0) * MM,
+            ],
+        ),
+        (
+            2 + 30,
+            10,
+            false, // layer 1 only
+            [
+                DVec2::new(-3.0, -14.0) * MM,
+                DVec2::ZERO,
+                DVec2::new(3.0, 12.0) * MM,
+            ],
+        ),
+        (
+            2 + 64,
+            11,
+            false, // layer 1 only
+            [
+                DVec2::new(5.0, -6.0) * MM,
+                DVec2::ZERO,
+                DVec2::new(-5.0, 8.0) * MM,
+            ],
+        ),
+        (
+            2 + n_samples,
+            4,
+            true, // stationary rule on both layers 1 and 14
+            [DVec2::ZERO, DVec2::ZERO, DVec2::ZERO],
+        ),
+    ];
+
+    let notch_idx = 2 + 48;
+    let notch_mm = sew_mm[notch_idx];
+    let notch_rule_id = 30i64;
+    let notch_deltas = [
+        DVec2::new(-2.0, -8.5) * MM,
+        DVec2::ZERO,
+        DVec2::new(2.0, 8.5) * MM,
+    ];
+
+    let write_poly = |out: &mut String, layer: u32, pts: &[(f64, f64)]| {
+        writeln!(
+            out,
+            "0\nPOLYLINE\n8\n{layer}\n66\n1\n10\n0\n20\n0\n30\n0\n70\n1"
+        )
+        .unwrap();
+        for (x, y) in pts {
+            writeln!(out, "0\nVERTEX\n8\n{layer}\n10\n{x:.4}\n20\n{y:.4}\n30\n0").unwrap();
+        }
+        writeln!(out, "0\nSEQEND\n8\n{layer}").unwrap();
+    };
+    let write_point = |out: &mut String, layer: u32, (x, y): (f64, f64)| {
+        writeln!(out, "0\nPOINT\n8\n{layer}\n10\n{x:.4}\n20\n{y:.4}\n30\n0").unwrap();
+    };
+    let write_rule = |out: &mut String, layer: u32, (x, y): (f64, f64), id: i64| {
+        writeln!(
+            out,
+            "0\nTEXT\n8\n{layer}\n10\n{x:.4}\n20\n{y:.4}\n30\n0\n40\n5\n1\n# {id}"
+        )
+        .unwrap();
+    };
+
+    let mut entities = String::new();
+    // Layer 14 sew line identical to layer 1 cut line (0 mm allowance, coincident vertices).
+    write_poly(&mut entities, 1, &sew_mm);
+    write_poly(&mut entities, 14, &sew_mm);
+    for &idx in &[0usize, 1, 2, 2 + n_samples] {
+        write_point(&mut entities, 2, sew_mm[idx]);
+    }
+    for &pt in &sew_mm[3..(2 + n_samples)] {
+        write_point(&mut entities, 3, pt);
+    }
+    // Grain line (7) and horizontal grade reference line (5).
+    entities.push_str("0\nLINE\n8\n7\n10\n293\n20\n80\n30\n0\n11\n293\n21\n420\n31\n0\n");
+    entities.push_str("0\nLINE\n8\n5\n10\n120\n20\n220\n30\n0\n11\n460\n21\n220\n31\n0\n");
+
+    for &(idx, id, on_both_layers, _) in &graded_raw {
+        write_rule(&mut entities, 1, sew_mm[idx], id);
+        if on_both_layers {
+            write_rule(&mut entities, 14, sew_mm[idx], id);
+        }
+    }
+    // 5 mm slit notch on layer 4 inside the curve span with its own grade rule on layer 4.
+    writeln!(
+        entities,
+        "0\nPOINT\n8\n4\n10\n{:.4}\n20\n{:.4}\n30\n5.00\n50\n270.0",
+        notch_mm.0, notch_mm.1
+    )
+    .unwrap();
+    write_rule(&mut entities, 4, notch_mm, notch_rule_id);
+
+    let dxf_text = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n\
+         0\nBLOCK\n8\n0\n2\nSYNTH_COINCIDENT_SIZE2\n70\n0\n10\n0\n20\n0\n30\n0\n3\nSYNTH_COINCIDENT_SIZE2\n\
+         {entities}\
+         0\nTEXT\n8\n1\n10\n120\n20\n300\n30\n0\n40\n5\n1\nPiece Name: SynthCoincident\n\
+         0\nTEXT\n8\n1\n10\n120\n20\n285\n30\n0\n40\n5\n1\nQuantity: 1,0\n\
+         0\nTEXT\n8\n1\n10\n120\n20\n270\n30\n0\n40\n5\n1\nSize: Size2\n\
+         0\nENDBLK\n8\n0\n\
+         0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-20\n30\n0\n40\n5\n1\nStyle Name: Synth Coincident Sew\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-30\n30\n0\n40\n5\n1\nSample Size: Size2\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-40\n30\n0\n40\n5\n1\nGrade Rule Table: SYNTH_COINCIDENT\n\
+         0\nTEXT\n8\n1\n10\n0\n20\n-50\n30\n0\n40\n5\n1\nUnits: METRIC\n\
+         0\nINSERT\n8\n1\n2\nSYNTH_COINCIDENT_SIZE2\n10\n0\n20\n0\n30\n0\n\
+         0\nENDSEC\n0\nEOF\n"
+    );
+
+    let mut rul_text = String::from(
+        "AUTHOR: Handmade;Test;1.0\n\
+         CREATION DATE: 12-12-2026\n\
+         CREATION TIME: 12:00\n\
+         UNITS: METRIC\n\
+         GRADE RULE TABLE: SYNTH_COINCIDENT\n\
+         NUMBER OF SIZES: 3\n\
+         SIZE LIST: Size1 Size2 Size3\n\
+         SAMPLE SIZE: Size2\n",
+    );
+    for &(_, id, _, deltas) in &graded_raw {
+        writeln!(
+            rul_text,
+            "RULE: DELTA {id}\n{:.2}, {:.2} {:.2}, {:.2} {:.2}, {:.2}",
+            deltas[0].x / MM,
+            deltas[0].y / MM,
+            deltas[1].x / MM,
+            deltas[1].y / MM,
+            deltas[2].x / MM,
+            deltas[2].y / MM
+        )
+        .unwrap();
+    }
+    writeln!(
+        rul_text,
+        "RULE: DELTA {notch_rule_id}\n{:.2}, {:.2} {:.2}, {:.2} {:.2}, {:.2}",
+        notch_deltas[0].x / MM,
+        notch_deltas[0].y / MM,
+        notch_deltas[1].x / MM,
+        notch_deltas[1].y / MM,
+        notch_deltas[2].x / MM,
+        notch_deltas[2].y / MM
+    )
+    .unwrap();
+    rul_text.push_str("END\n");
+
+    let sew_m: Vec<DVec2> = sew_mm
+        .iter()
+        .map(|&(x, y)| DVec2::new(x * MM, y * MM))
+        .collect();
+    let specs: Vec<(usize, [DVec2; 3])> = graded_raw
+        .into_iter()
+        .map(|(idx, _, _, deltas)| (idx, deltas))
+        .collect();
+    (
+        SyntheticCadFixture {
+            dxf: dxf_text,
+            rul: rul_text,
+            sew_m,
+            specs,
+        },
+        DVec2::new(notch_mm.0 * MM, notch_mm.1 * MM),
+        notch_deltas,
+    )
+}
+
 /// CAD arc-length-interpolated graded contour in material coordinates for `size_idx`,
 /// matching the DXF-AAMA / `.rul` convention documented in `docs/grading.md` and
 /// `grading::dxf::tag_line`: graded vertices move by their rule, untagged vertices move by
@@ -2857,14 +3080,16 @@ fn imported_cad_curved_outline_grades_within_tolerance_of_cad_arc_length_referen
     ];
 
     let mut failures = vec![];
-
-    for (label, rule_layer, with_sew_allowance, pass_rules_to_prepare) in cases {
+    let mut run_case = |label: &str,
+                        fixture: SyntheticCadFixture,
+                        pass_rules_to_prepare: bool,
+                        expect_notch: bool| {
         let SyntheticCadFixture {
             dxf: dxf_text,
             rul: rul_text,
             sew_m,
             specs,
-        } = synthetic_cad_curved_grading_fixture(rule_layer, with_sew_allowance);
+        } = fixture;
         let file = dxf_aama::read(&dxf_text, ReadOptions::default()).unwrap();
         let table = rul::read(&rul_text).unwrap();
 
@@ -2897,14 +3122,49 @@ fn imported_cad_curved_outline_grades_within_tolerance_of_cad_arc_length_referen
         };
         let mut imported = edit.template;
         let ids: Vec<String> = imported.panels.iter().map(|p| p.id.clone()).collect();
-        dxf::attach(&mut imported, &file, &[0], &ids, &table).unwrap();
+        let attach_notes = dxf::attach(&mut imported, &file, &[0], &ids, &table).unwrap();
+        if attach_notes.iter().any(|n| n.contains("layers 1 and 14")) {
+            failures.push(format!(
+                "[{label}] unexpected layer 1/14 conflict note: {attach_notes:?}"
+            ));
+        }
 
+        if expect_notch {
+            let base_poly = polygon(&imported, &ids[0]);
+            let notch_count: usize = base_poly.notches.values().map(Vec::len).sum();
+            if notch_count != 1 {
+                failures.push(format!(
+                    "[{label}] expected 1 notch after attach, got {notch_count}"
+                ));
+            }
+            let notch_rules = imported
+                .grading
+                .as_ref()
+                .and_then(|g| g.panels.get(&ids[0]))
+                .map_or(0, |p| p.notches.len());
+            if notch_rules != 1 {
+                failures.push(format!(
+                    "[{label}] expected 1 notch grade rule, got {notch_rules}"
+                ));
+            }
+        }
+
+        let group_id = imported.grading.as_ref().unwrap().groups[0].id.clone();
         for (size_idx, size_name) in ["Size1", "Size2", "Size3"].iter().enumerate() {
             let sid = size_id(&imported, size_name);
-            let graded_poly = apply::panel_in_size(&imported, &ids[0], &sid)
+            let graded = apply::panel_in_size(&imported, &ids[0], &sid)
                 .unwrap()
-                .unwrap()
-                .polygon;
+                .unwrap();
+            if let Some(problem) = &graded.problem {
+                failures.push(format!("[{label}] {size_name}: panel problem: {problem}"));
+            }
+            if expect_notch {
+                let sized = template_in_size(&imported, &group_id, &sid).unwrap();
+                if let Err(err) = sized.compile() {
+                    failures.push(format!("[{label}] {size_name}: compile failed: {err}"));
+                }
+            }
+            let graded_poly = graded.polygon;
             let fc_ring = dense_outline(&graded_poly);
             let cad_ring = cad_reference_contour_material(&sew_m, &specs, size_idx);
 
@@ -2938,6 +3198,26 @@ fn imported_cad_curved_outline_grades_within_tolerance_of_cad_arc_length_referen
                 ));
             }
         }
+    };
+
+    for (label, rule_layer, with_sew_allowance, pass_rules_to_prepare) in cases {
+        run_case(
+            label,
+            synthetic_cad_curved_grading_fixture(rule_layer, with_sew_allowance),
+            pass_rules_to_prepare,
+            false,
+        );
+    }
+
+    // Round 5 configuration: coincident layer-14 sew line and layer-1 cut line, corners on
+    // both layers 1 & 14 (with a stationary rule on both layers at the far curve corner),
+    // 2 interior curve points on layer 1 only, and a graded notch on layer 4 inside the span.
+    for (label, pass_rules_to_prepare) in [
+        ("coincident_sew14_layer1_interior_with_rules", true),
+        ("coincident_sew14_layer1_interior_without_rules", false),
+    ] {
+        let (fixture, _, _) = synthetic_cad_coincident_sew_layer1_interior_fixture();
+        run_case(label, fixture, pass_rules_to_prepare, true);
     }
 
     assert!(
@@ -3066,4 +3346,271 @@ fn graded_cad_curve_with_notch_preserves_notch_and_accuracy() {
             );
         }
     }
+}
+
+/// When both layer 14 (sew) and layer 1 (cut) place a grade rule at the exact same position on
+/// a coincident sew line, layer 14 must win regardless of entity order in the DXF, and both
+/// `convert_with_rules` and `grading::dxf::attach` must emit a note when the two rules differ
+/// (while emitting no conflict note when they match).
+#[test]
+fn layer14_wins_over_layer1_on_coincident_sew_and_notes_conflict() {
+    let (mut fixture, _, _) = synthetic_cad_coincident_sew_layer1_interior_fixture();
+
+    // Add a conflicting layer-1 rule # 99 BEFORE the existing layer-14 rule # 4 at the far
+    // curve corner (0, 620), AND add a stationary layer-14 rule # 4 at interior sample 30
+    // (where layer 1 already has moving rule # 10).
+    let corner_pt = fixture.sew_m[98];
+    let interior_pt = fixture.sew_m[2 + 30];
+    let extra_texts = format!(
+        "0\nTEXT\n8\n1\n10\n{:.4}\n20\n{:.4}\n30\n0\n40\n5\n1\n# 99\n\
+         0\nTEXT\n8\n14\n10\n{:.4}\n20\n{:.4}\n30\n0\n40\n5\n1\n# 4\n",
+        corner_pt.x / MM,
+        corner_pt.y / MM,
+        interior_pt.x / MM,
+        interior_pt.y / MM,
+    );
+    // Replace corner (0, 620)'s matching layer-1 `# 4` with conflicting layer-1 `# 99` placed
+    // before the layer-14 `# 4`, and place layer-14 `# 4` on interior sample 30.
+    let old_corner_l1 = format!(
+        "0\nTEXT\n8\n1\n10\n{:.4}\n20\n{:.4}\n30\n0\n40\n5\n1\n# 4\n",
+        corner_pt.x / MM,
+        corner_pt.y / MM,
+    );
+    assert!(
+        fixture.dxf.contains(&old_corner_l1),
+        "expected corner layer-1 rule in fixture"
+    );
+    fixture.dxf = fixture.dxf.replacen(&old_corner_l1, &extra_texts, 1);
+    fixture.rul = fixture.rul.replacen(
+        "END\n",
+        "RULE: DELTA 99\n-25.00, 15.00 0.00, 0.00 25.00, -15.00\nEND\n",
+        1,
+    );
+
+    let file = dxf_aama::read(&fixture.dxf, ReadOptions::default()).unwrap();
+    let table = rul::read(&fixture.rul).unwrap();
+
+    // `convert_with_rules` must emit a layer 1 / 14 conflict note (2 conflicting vertices) and
+    // must NOT split at interior sample 30 because layer 14 says `# 4` (stationary) there.
+    let converted = dxf_aama::template::convert_with_rules(&file.pieces[0], Some(&table)).unwrap();
+    assert!(
+        converted
+            .notes
+            .iter()
+            .any(|n| n.contains("2 outline grade point(s) had different rules on layers 1 and 14")),
+        "expected 2-point layer 1/14 conflict note from convert_with_rules, got: {:?}",
+        converted.notes
+    );
+    let (lo, hi) = fixture.sew_m.iter().fold(
+        (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)),
+        |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+    );
+    let to_mat = |p: DVec2| DVec2::new(p.x - lo.x, hi.y - p.y);
+    let corner_mat = to_mat(corner_pt);
+    let interior_mat = to_mat(interior_pt);
+    assert!(
+        !converted
+            .polygon
+            .points
+            .iter()
+            .any(|p| p.distance(interior_mat) <= 0.1 * MM),
+        "interior sample 30 must not split when layer 14 gives a stationary rule"
+    );
+
+    // `grading::dxf::attach` must also let layer 14 win (corner stays at (0,0) in Size1/Size3,
+    // NOT layer 1's +-25 mm) and emit a conflict note.
+    let mut target = tshirt(&TshirtMeasurements::default(), 0).unwrap();
+    target.panels.clear();
+    target.seams.clear();
+    let fabric = target.fabrics[0].id.clone();
+    let edit = dxf_aama::template::prepare_with_rules(
+        &target,
+        &file,
+        &[0],
+        &fabric,
+        Default::default(),
+        glam::DVec3::ZERO,
+        Some(&table),
+    )
+    .unwrap();
+    let mut imported = edit.template;
+    let ids: Vec<String> = imported.panels.iter().map(|p| p.id.clone()).collect();
+    let attach_notes = dxf::attach(&mut imported, &file, &[0], &ids, &table).unwrap();
+    assert!(
+        attach_notes
+            .iter()
+            .any(|n| n.contains("2 outline grade point(s) had different rules on layers 1 and 14")),
+        "expected 2-point layer 1/14 conflict note from attach, got: {attach_notes:?}"
+    );
+
+    let base_poly = polygon(&imported, &ids[0]);
+    let corner_idx = base_poly
+        .points
+        .iter()
+        .position(|p| p.distance(corner_mat) <= 0.1 * MM)
+        .expect("far curve corner present");
+    for size_name in ["Size1", "Size3"] {
+        let sid = size_id(&imported, size_name);
+        let graded_poly = apply::panel_in_size(&imported, &ids[0], &sid)
+            .unwrap()
+            .unwrap()
+            .polygon;
+        let move_mm = graded_poly.points[corner_idx].distance(base_poly.points[corner_idx]) / MM;
+        assert!(
+            move_mm <= 0.01,
+            "{size_name}: layer-14 stationary rule should win over layer-1 #99, moved {move_mm:.3} mm"
+        );
+    }
+}
+
+/// Cut-line-only grade projection must reject layer-1 grade points that sit farther from any
+/// sew vertex than the local mitered seam allowance + 2 mm tolerance, so stray distant cut-line
+/// points never split or corrupt an unrelated sew vertex.
+#[test]
+fn cut_only_grade_projection_respects_local_allowance_distance_limit() {
+    // 1) Piece with 10 mm seam allowance and rules ONLY on layer 1, plus a stray layer-1
+    //    grade point 40 mm outside an interior curve point (well beyond 10 mm + 2 mm = 12 mm).
+    let mut fixture = synthetic_cad_curved_grading_fixture(1, true);
+    let stray_target_raw = fixture.sew_m[2 + 48];
+    let stray_pt_mm = (stray_target_raw.x / MM, stray_target_raw.y / MM + 45.0);
+    let stray_text = format!(
+        "0\nTEXT\n8\n1\n10\n{:.4}\n20\n{:.4}\n30\n0\n40\n5\n1\n# 99\n",
+        stray_pt_mm.0, stray_pt_mm.1
+    );
+    fixture.dxf = fixture
+        .dxf
+        .replacen("0\nENDBLK\n", &format!("{stray_text}0\nENDBLK\n"), 1);
+    fixture.rul = fixture.rul.replacen(
+        "END\n",
+        "RULE: DELTA 99\n-60.00, 60.00 0.00, 0.00 60.00, -60.00\nEND\n",
+        1,
+    );
+
+    let file = dxf_aama::read(&fixture.dxf, ReadOptions::default()).unwrap();
+    let table = rul::read(&fixture.rul).unwrap();
+
+    // `convert_with_rules` must NOT split at sample 48 because the stray point is out of range.
+    let converted = dxf_aama::template::convert_with_rules(&file.pieces[0], Some(&table)).unwrap();
+    let (lo, hi) = fixture.sew_m.iter().fold(
+        (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)),
+        |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+    );
+    let stray_target_mat = DVec2::new(stray_target_raw.x - lo.x, hi.y - stray_target_raw.y);
+    assert!(
+        !converted
+            .polygon
+            .points
+            .iter()
+            .any(|p| p.distance(stray_target_mat) <= 0.5 * MM),
+        "out-of-range cut-line rule must not split the sew curve at sample 48"
+    );
+
+    // `grading::dxf::attach` must keep valid cut-line rules accurate and ignore the stray point
+    // (counting it as unused).
+    let mut target = tshirt(&TshirtMeasurements::default(), 0).unwrap();
+    target.panels.clear();
+    target.seams.clear();
+    let fabric = target.fabrics[0].id.clone();
+    let edit = dxf_aama::template::prepare_with_rules(
+        &target,
+        &file,
+        &[0],
+        &fabric,
+        Default::default(),
+        glam::DVec3::ZERO,
+        Some(&table),
+    )
+    .unwrap();
+    let mut imported = edit.template;
+    let ids: Vec<String> = imported.panels.iter().map(|p| p.id.clone()).collect();
+    let notes = dxf::attach(&mut imported, &file, &[0], &ids, &table).unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("grade rules read from the cut line's corners")),
+        "expected valid cut-only projection note, got: {notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("1 grade rule number(s)") && n.contains("not needed")),
+        "expected out-of-range stray cut point to be reported as unused, got: {notes:?}"
+    );
+    for (size_idx, size_name) in ["Size1", "Size2", "Size3"].iter().enumerate() {
+        let sid = size_id(&imported, size_name);
+        let graded_poly = apply::panel_in_size(&imported, &ids[0], &sid)
+            .unwrap()
+            .unwrap()
+            .polygon;
+        let fc_ring = dense_outline(&graded_poly);
+        let cad_ring = cad_reference_contour_material(&fixture.sew_m, &fixture.specs, size_idx);
+        let worst_gap = gap(&cad_ring, &fc_ring).max(gap(&fc_ring, &cad_ring));
+        assert!(
+            worst_gap <= 0.25 * MM,
+            "{size_name}: stray cut rule corrupted contour (worst_gap={:.4} mm)",
+            worst_gap / MM
+        );
+    }
+
+    // 2) Coincident 0 mm sew/cut piece with ONLY layer-1 rules on the sew line plus a stray
+    //    layer-1 rule 10 mm away (> 0 mm + 2 mm limit): must be rejected without projecting.
+    let (mut coinc, _, _) = synthetic_cad_coincident_sew_layer1_interior_fixture();
+    // Remove layer-14 grade rule texts so only layer 1 carries outline rules.
+    let mut filtered = String::new();
+    let lines: Vec<&str> = coinc.dxf.lines().collect();
+    let mut idx = 0;
+    while idx < lines.len() {
+        if lines[idx] == "0"
+            && lines.get(idx + 1) == Some(&"TEXT")
+            && lines.get(idx + 2) == Some(&"8")
+            && lines.get(idx + 3) == Some(&"14")
+        {
+            idx += 2;
+            while idx < lines.len() && lines[idx] != "0" {
+                idx += 2;
+            }
+            continue;
+        }
+        filtered.push_str(lines[idx]);
+        filtered.push('\n');
+        idx += 1;
+    }
+    let stray_10mm = format!(
+        "0\nTEXT\n8\n1\n10\n{:.4}\n20\n{:.4}\n30\n0\n40\n5\n1\n# 99\n",
+        coinc.sew_m[2 + 48].x / MM,
+        coinc.sew_m[2 + 48].y / MM + 10.0
+    );
+    coinc.dxf = filtered.replacen("0\nENDBLK\n", &format!("{stray_10mm}0\nENDBLK\n"), 1);
+    coinc.rul = coinc.rul.replacen(
+        "END\n",
+        "RULE: DELTA 99\n-60.00, 60.00 0.00, 0.00 60.00, -60.00\nEND\n",
+        1,
+    );
+    let file2 = dxf_aama::read(&coinc.dxf, ReadOptions::default()).unwrap();
+    let table2 = rul::read(&coinc.rul).unwrap();
+    let edit2 = dxf_aama::template::prepare_with_rules(
+        &target,
+        &file2,
+        &[0],
+        &fabric,
+        Default::default(),
+        glam::DVec3::ZERO,
+        Some(&table2),
+    )
+    .unwrap();
+    let mut imported2 = edit2.template;
+    let ids2: Vec<String> = imported2.panels.iter().map(|p| p.id.clone()).collect();
+    let notes2 = dxf::attach(&mut imported2, &file2, &[0], &ids2, &table2).unwrap();
+    assert!(
+        !notes2
+            .iter()
+            .any(|n| n.contains("grade rules read from the cut line's corners")),
+        "0 mm coincident piece with only an out-of-range stray cut point must not emit cut-projection note: {notes2:?}"
+    );
+    assert!(
+        notes2
+            .iter()
+            .any(|n| n.contains("1 grade rule number(s)") && n.contains("not needed")),
+        "expected stray 10 mm point on 0 mm allowance piece to be reported as unused, got: {notes2:?}"
+    );
 }

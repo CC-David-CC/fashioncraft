@@ -50,6 +50,22 @@ fn controls(p: &PolygonPattern, i: usize) -> [DVec2; 4] {
     }
 }
 
+fn growths_differ(a: &BTreeMap<String, DVec2>, b: &BTreeMap<String, DVec2>) -> bool {
+    a.keys().chain(b.keys()).any(|k| {
+        let da = a.get(k).copied().unwrap_or(DVec2::ZERO);
+        let db = b.get(k).copied().unwrap_or(DVec2::ZERO);
+        da.distance(db) > 1e-6
+    })
+}
+
+fn outline_grade_layer_priority(layer: u32) -> u8 {
+    match layer {
+        dxf_aama::layer::SEW => 0,
+        dxf_aama::layer::BOUNDARY => 2,
+        _ => 1,
+    }
+}
+
 /// The parameter of `x`, a point on cubic `c`.
 fn parameter(c: [DVec2; 4], x: DVec2) -> f64 {
     let mut t = (0..=64)
@@ -632,14 +648,22 @@ pub fn attach(
             raw_ring.reverse();
         }
         let raw_len = raw_ring.len();
+        let cut_outer: Vec<DVec2> = piece.cut.points.iter().map(|p| to_material(*p)).collect();
+        let mut poly_raw_idx = map_polygon_to_raw_ring(&poly.points, &raw_ring);
         let mut raw_tagged: BTreeMap<usize, BTreeMap<String, DVec2>> = BTreeMap::new();
         let mut corners: BTreeMap<usize, BTreeMap<String, DVec2>> = BTreeMap::new();
         let mut on_cut: Vec<(DVec2, BTreeMap<String, DVec2>)> = vec![];
         type CurvePoint = (f64, DVec2, BTreeMap<String, DVec2>);
         let mut on_curves: BTreeMap<usize, Vec<CurvePoint>> = BTreeMap::new();
+        let mut sew_layer_points: Vec<(DVec2, BTreeMap<String, DVec2>)> = vec![];
+        let mut layer1_sew_conflicts: Vec<DVec2> = vec![];
+        let mut has_non_layer1_outline_grade = false;
         let mut notch_points = vec![];
         let mut unused = 0;
-        for gp in &piece.grade_points {
+        let mut grade_order: Vec<usize> = (0..piece.grade_points.len()).collect();
+        grade_order.sort_by_key(|&k| outline_grade_layer_priority(piece.grade_points[k].layer));
+        for k in grade_order {
+            let gp = &piece.grade_points[k];
             let at = to_material(gp.at);
             if gp.is_notch() {
                 notch_points.push((at, gp.rule));
@@ -655,6 +679,33 @@ pub fn attach(
                 dxf_aama::layer::INTERNAL | dxf_aama::layer::CUTOUTS
             ) {
                 unused += 1;
+                continue;
+            }
+            let on_sew_line = raw_len > 0 && ring_distance(&raw_ring, at) <= MATCH_M;
+            if gp.layer == dxf_aama::layer::SEW
+                && on_sew_line
+                && !sew_layer_points
+                    .iter()
+                    .any(|(p, _)| p.distance(at) <= MATCH_M)
+            {
+                sew_layer_points.push((at, growth.clone()));
+            }
+            // A layer-1 grade point lying on the sew line (`<= MATCH_M`) counts as an outline
+            // grade point just like layer 14; if layer 14 also defines a rule at the same
+            // position, layer 14 wins (emitting a note if the two rules differ).
+            if gp.layer == dxf_aama::layer::BOUNDARY
+                && on_sew_line
+                && let Some((_, sew_growth)) = sew_layer_points
+                    .iter()
+                    .find(|(p, _)| p.distance(at) <= MATCH_M)
+            {
+                if growths_differ(sew_growth, &growth)
+                    && !layer1_sew_conflicts
+                        .iter()
+                        .any(|p| p.distance(at) <= MATCH_M)
+                {
+                    layer1_sew_conflicts.push(at);
+                }
                 continue;
             }
             // Non-turn curve samples whose rule has zero growth in every size are not active
@@ -676,12 +727,13 @@ pub fn attach(
             if !moves && !on_turn && !on_cut_turn {
                 continue;
             }
-            // When the piece has a separate sew line (14), layer-1 rules belong to the cut
-            // line and stay in `on_cut` so they never collide with sew-line rules.
-            if piece.sew.is_some() && gp.layer == dxf_aama::layer::BOUNDARY {
+            // When the piece has a separate sew line (14), only layer-1 points that lie OFF
+            // the sew line (`!on_sew_line`) go to `on_cut` for bounded cut-only projection.
+            if piece.sew.is_some() && gp.layer == dxf_aama::layer::BOUNDARY && !on_sew_line {
                 on_cut.push((at, growth));
                 continue;
             }
+            let is_non_layer1 = gp.layer != dxf_aama::layer::BOUNDARY;
             if let Some((r, d)) = raw_ring
                 .iter()
                 .enumerate()
@@ -689,11 +741,17 @@ pub fn attach(
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 && d <= MATCH_M
             {
+                if is_non_layer1 {
+                    has_non_layer1_outline_grade = true;
+                }
                 raw_tagged.entry(r).or_insert_with(|| growth.clone());
             }
             if let Some(i) = (0..n).find(|i| poly.points[*i].distance(at) <= MATCH_M) {
-                // Keep one entry without conflict if the same corner repeats its rule on
-                // both layer 1 and layer 14 (no seam allowance).
+                if is_non_layer1 {
+                    has_non_layer1_outline_grade = true;
+                }
+                // Keep the higher-priority layer (14 > other > 1) if the same corner repeats
+                // its rule on multiple layers.
                 corners.entry(i).or_insert(growth);
                 continue;
             }
@@ -706,6 +764,9 @@ pub fn attach(
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             match on_edge {
                 Some((i, _)) if poly.curves.contains_key(&poly.edges[i]) => {
+                    if is_non_layer1 {
+                        has_non_layer1_outline_grade = true;
+                    }
                     if let Some((r, d)) = raw_ring
                         .iter()
                         .enumerate()
@@ -721,8 +782,14 @@ pub fn attach(
                         list.push((t, at, growth));
                     }
                 }
-                Some(_) => unused += 1,
+                Some(_) => {
+                    if is_non_layer1 {
+                        has_non_layer1_outline_grade = true;
+                    }
+                    unused += 1;
+                }
                 None if piece.sew.is_some()
+                    && !on_sew_line
                     && ring_distance(&piece.cut.points, gp.at) <= MATCH_M =>
                 {
                     on_cut.push((at, growth));
@@ -730,32 +797,63 @@ pub fn attach(
                 None => unused += 1,
             }
         }
-        // Corners graded only on the cut line take the rule of the cut corner nearest them.
-        if corners.is_empty() && !on_cut.is_empty() {
+        if !layer1_sew_conflicts.is_empty() {
+            notes.push(format!(
+                "{}: {} outline grade point(s) had different rules on layers 1 and 14; used layer 14",
+                piece.name,
+                layer1_sew_conflicts.len()
+            ));
+        }
+        // Corners/curve points graded only on an offset cut line project onto the nearest sew
+        // vertex only within `cut_projection_limit` (mitered local seam allowance + 2 mm).
+        if !has_non_layer1_outline_grade && !on_cut.is_empty() {
+            let mut projected_any = false;
             for (at, growth) in &on_cut {
-                let i = (0..n)
-                    .min_by(|a, b| {
-                        poly.points[*a]
-                            .distance(*at)
-                            .total_cmp(&poly.points[*b].distance(*at))
-                    })
+                let mut matched = false;
+                let (i, corner_dist) = (0..n)
+                    .map(|i| (i, poly.points[i].distance(*at)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
                     .expect("an outline has points");
-                corners.entry(i).or_insert_with(|| growth.clone());
+                let corner_limit = poly_raw_idx
+                    .as_ref()
+                    .map(|idx| {
+                        dxf_aama::template::cut_projection_limit(&raw_ring, idx[i], &cut_outer)
+                    })
+                    .unwrap_or_else(|| {
+                        let prev = (i + n - 1) % n;
+                        poly.allowance_of(&poly.edges[prev])
+                            .max(poly.allowance_of(&poly.edges[i]))
+                            * 8.0
+                            + dxf_aama::template::CUT_PROJECTION_TOL_M
+                    });
+                if corner_dist <= corner_limit {
+                    corners.entry(i).or_insert_with(|| growth.clone());
+                    matched = true;
+                }
                 if raw_len > 0 {
-                    let r = (0..raw_len)
-                        .min_by(|a, b| {
-                            raw_ring[*a]
-                                .distance(*at)
-                                .total_cmp(&raw_ring[*b].distance(*at))
-                        })
+                    let (r, raw_dist) = (0..raw_len)
+                        .map(|r| (r, raw_ring[r].distance(*at)))
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
                         .expect("an outline has points");
-                    raw_tagged.entry(r).or_insert_with(|| growth.clone());
+                    let raw_limit =
+                        dxf_aama::template::cut_projection_limit(&raw_ring, r, &cut_outer);
+                    if raw_dist <= raw_limit {
+                        raw_tagged.entry(r).or_insert_with(|| growth.clone());
+                        matched = true;
+                    }
+                }
+                if matched {
+                    projected_any = true;
+                } else {
+                    unused += 1;
                 }
             }
-            notes.push(format!(
-                "{}: grade rules read from the cut line's corners",
-                piece.name
-            ));
+            if projected_any {
+                notes.push(format!(
+                    "{}: grade rules read from the cut line's corners",
+                    piece.name
+                ));
+            }
         }
         // Compute the CAD arc-length-interpolated growth field on every vertex of the raw
         // sew outline (linear interpolation by arc length between neighbouring tagged raw
@@ -805,7 +903,6 @@ pub fn attach(
         } else {
             vec![]
         };
-        let mut poly_raw_idx = map_polygon_to_raw_ring(&poly.points, &raw_ring);
         for (i, edge) in poly.edges.iter().enumerate().take(n) {
             match corners.get(&i) {
                 Some(deltas) => {
