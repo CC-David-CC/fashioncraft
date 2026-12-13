@@ -631,12 +631,28 @@ impl Atelier {
         }
     }
     /// Closest point in screen space, converted back to normalized rest arclength.
+    /// In Free sewing (`partial`), clicks within [`super::board::SNAP_POINT_PX`] (10 px) of an
+    /// internal-shape corner or contour endpoint snap to that exact corner.
     pub(super) fn boundary_parameter(
         &self,
         edge: &BoundaryRef,
         rect: egui::Rect,
         pointer: egui::Pos2,
         in_3d: bool,
+    ) -> f64 {
+        let snap_corners = self.authoring.tool == Tool::Sew
+            && self.authoring.sewing.partial
+            && self.authoring.board.snap_pattern;
+        self.boundary_parameter_with_snap(edge, rect, pointer, in_3d, snap_corners)
+    }
+
+    pub(super) fn boundary_parameter_with_snap(
+        &self,
+        edge: &BoundaryRef,
+        rect: egui::Rect,
+        pointer: egui::Pos2,
+        in_3d: bool,
+        snap_corners: bool,
     ) -> f64 {
         let Some(i) = self
             .scene
@@ -668,31 +684,91 @@ impl Atelier {
                 ))
             }
         };
-        let mut total = 0.;
-        let mut best = (f32::INFINITY, 0.);
-        for pair in ids.windows(2) {
-            let length =
-                self.scene.garment.mesh.uv[pair[0]].distance(self.scene.garment.mesh.uv[pair[1]]);
-            if let (Some(a), Some(b)) = (project(pair[0]), project(pair[1])) {
-                let v = b - a;
-                let mut t = ((pointer - a).dot(v) / v.length_sq().max(1e-12)).clamp(0., 1.);
-                let distance = pointer.distance(a + v * t);
-                if in_3d {
-                    let wa = (matrix * self.scene.state.x[pair[0]].as_vec3().extend(1.)).w;
-                    let wb = (matrix * self.scene.state.x[pair[1]].as_vec3().extend(1.)).w;
-                    t = (t / wb) / ((1. - t) / wa + t / wb);
-                }
-                if distance < best.0 {
-                    best = (distance, total + length * f64::from(t));
-                }
+        let perspective_w = |id: usize| {
+            if in_3d {
+                Some((matrix * self.scene.state.x[id].as_vec3().extend(1.)).w)
+            } else {
+                None
             }
-            total += length;
+        };
+        boundary_parameter_for(
+            &self.project.template.panels[i],
+            edge,
+            &ids,
+            &self.scene.garment.mesh.uv,
+            pointer,
+            project,
+            perspective_w,
+            snap_corners.then_some(super::board::SNAP_POINT_PX),
+        )
+    }
+
+    /// Whether `edge` references a closed internal shape on its panel.
+    fn is_closed_internal_line(&self, edge: &BoundaryRef) -> bool {
+        let Some(name) = edge.edge.as_deref() else {
+            return false;
+        };
+        self.project
+            .template
+            .panels
+            .iter()
+            .find(|p| p.id == edge.panel)
+            .and_then(|p| p.polygon.as_ref())
+            .and_then(|poly| poly.lines.iter().find(|l| l.id == name))
+            .is_some_and(|line| line.closed)
+    }
+
+    /// True if `pointer` on the 2D board lies within [`super::board::SNAP_POINT_PX`] of any
+    /// corner of `edge` (respecting piece and internal-line locks).
+    pub(super) fn pointer_near_boundary_corner_2d(
+        &self,
+        edge: &BoundaryRef,
+        rect: egui::Rect,
+        pointer: egui::Pos2,
+    ) -> bool {
+        if !self.authoring.board.snap_pattern || self.board_locked(&edge.panel) {
+            return false;
         }
-        if total > 0. {
-            (best.1 / total).clamp(0., 1.)
+        let Some(i) = self
+            .scene
+            .garment
+            .panels
+            .iter()
+            .position(|p| p.id == edge.panel)
+        else {
+            return false;
+        };
+        let panel = &self.project.template.panels[i];
+        if self.project.template.internal_lines_locked
+            && let Some(name) = edge.edge.as_deref()
+            && panel
+                .polygon
+                .as_ref()
+                .is_some_and(|poly| poly.lines.iter().any(|l| l.id == name))
+        {
+            return false;
+        }
+        let compiled = &self.scene.garment.panels[i];
+        let ids = if let Some(name) = &edge.edge {
+            compiled.boundaries.get(name).cloned().unwrap_or_default()
         } else {
-            0.
-        }
+            panel.boundary_vertices(edge.side, compiled.vertices.start)
+        };
+        let origin = self.board_origin(i);
+        let angle = self.board_angle(i);
+        boundary_corners(panel, edge, &ids, &self.scene.garment.mesh.uv)
+            .into_iter()
+            .any(|(vertex_id, _)| {
+                let pos = self.authoring.board.screen(
+                    rect,
+                    origin
+                        + fashioncraft::authoring::rotate_2d(
+                            self.scene.garment.mesh.uv[vertex_id],
+                            angle,
+                        ),
+                );
+                pos.distance(pointer) <= super::board::SNAP_POINT_PX
+            })
     }
     pub(super) fn paint_sewing_ranges(&mut self, ui: &egui::Ui, rect: egui::Rect, in_3d: bool) {
         let painter = ui.painter().with_clip_rect(rect);
@@ -840,7 +916,13 @@ impl Atelier {
                         if response.dragged()
                             && let Some(pointer) = response.interact_pointer_pos()
                         {
-                            let t = self.boundary_parameter(&r, rect, pointer, in_3d);
+                            let t = self.boundary_parameter_with_snap(
+                                &r,
+                                rect,
+                                pointer,
+                                in_3d,
+                                self.authoring.board.snap_pattern,
+                            );
                             let physical_end = if r.reversed { 1 - end } else { end };
                             let range = &mut sides[side][index].range;
                             if physical_end == 0 {
@@ -953,13 +1035,14 @@ impl Atelier {
                         i18n::tr(ui_lang, "Start moved to this boundary · click its end").into();
                     return;
                 }
-                if (s - t).abs() < 1e-6 {
+                let closed_loop = self.is_closed_internal_line(&edge);
+                let Some((range, reversed)) = resolve_partial_range(s, t, closed_loop) else {
                     self.status =
                         i18n::tr(ui_lang, "Choose two different positions on the boundary").into();
                     return;
-                }
-                edge.range = [s.min(t), s.max(t)];
-                edge.reversed = s > t;
+                };
+                edge.range = range;
+                edge.reversed = reversed;
             } else {
                 self.authoring.sewing.start = Some((edge, t));
                 self.status = i18n::tr(
@@ -1312,6 +1395,150 @@ impl Atelier {
     }
 }
 
+/// Authored corner vertices along a compiled boundary `ids`, paired with their exact normalized
+/// rest arclength in `0..=1`.
+///
+/// For an internal line or closed internal shape, every anchor in `line.points` is returned (with
+/// a closed shape's first anchor at both `0.0` and `1.0`). For an outer contour edge, hole edge,
+/// or legacy rectangle side, the two endpoints (`0.0` and `1.0`) are returned.
+pub(super) fn boundary_corners(
+    panel: &fashioncraft::garment::template::Panel,
+    edge: &BoundaryRef,
+    ids: &[usize],
+    uv: &[glam::DVec2],
+) -> Vec<(usize, f64)> {
+    if ids.len() < 2 {
+        return Vec::new();
+    }
+    let mut cum = Vec::with_capacity(ids.len());
+    cum.push(0.0);
+    for pair in ids.windows(2) {
+        let len = uv[pair[0]].distance(uv[pair[1]]);
+        cum.push(*cum.last().unwrap() + len);
+    }
+    let total = *cum.last().unwrap();
+    if total <= 0.0 {
+        return Vec::new();
+    }
+    if let Some(line) = edge.edge.as_deref().and_then(|name| {
+        panel
+            .polygon
+            .as_ref()
+            .and_then(|poly| poly.lines.iter().find(|l| l.id == name))
+    }) {
+        let mut corners = Vec::with_capacity(line.points.len() + usize::from(line.closed));
+        corners.push((ids[0], 0.0));
+        let search_end = if line.closed {
+            ids.len().saturating_sub(1)
+        } else {
+            ids.len()
+        };
+        for anchor in line.points.iter().skip(1) {
+            if let Some((idx, _)) = (1..search_end)
+                .map(|k| (k, uv[ids[k]].distance(*anchor)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|(_, d)| *d <= 1e-5)
+            {
+                corners.push((ids[idx], (cum[idx] / total).clamp(0.0, 1.0)));
+            }
+        }
+        if line.closed {
+            corners.push((ids[ids.len() - 1], 1.0));
+        }
+        return corners;
+    }
+    vec![(ids[0], 0.0), (ids[ids.len() - 1], 1.0)]
+}
+
+/// Closest point in screen space on boundary `ids`, converted back to normalized rest arclength.
+/// When `snap_radius_px` is `Some(r)`, a pointer within `r` screen pixels of an authored boundary
+/// corner (internal-shape anchor or contour endpoint) snaps to that exact corner's arclength.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn boundary_parameter_for(
+    panel: &fashioncraft::garment::template::Panel,
+    edge: &BoundaryRef,
+    ids: &[usize],
+    uv: &[glam::DVec2],
+    pointer: egui::Pos2,
+    project: impl Fn(usize) -> Option<egui::Pos2>,
+    perspective_w: impl Fn(usize) -> Option<f32>,
+    snap_radius_px: Option<f32>,
+) -> f64 {
+    let mut total = 0.;
+    let mut best = (f32::INFINITY, 0.);
+    for pair in ids.windows(2) {
+        let length = uv[pair[0]].distance(uv[pair[1]]);
+        if let (Some(a), Some(b)) = (project(pair[0]), project(pair[1])) {
+            let v = b - a;
+            let mut t = ((pointer - a).dot(v) / v.length_sq().max(1e-12)).clamp(0., 1.);
+            let distance = pointer.distance(a + v * t);
+            if let (Some(wa), Some(wb)) = (perspective_w(pair[0]), perspective_w(pair[1])) {
+                t = (t / wb) / ((1. - t) / wa + t / wb);
+            }
+            if distance < best.0 {
+                best = (distance, total + length * f64::from(t));
+            }
+        }
+        total += length;
+    }
+    let raw_t = if total > 0. {
+        (best.1 / total).clamp(0., 1.)
+    } else {
+        0.
+    };
+    if let Some(radius_px) = snap_radius_px {
+        let mut best_corner: Option<(f32, f64)> = None;
+        for (vertex_id, corner_t) in boundary_corners(panel, edge, ids, uv) {
+            let Some(pos) = project(vertex_id) else {
+                continue;
+            };
+            let dist = pos.distance(pointer);
+            if dist > radius_px {
+                continue;
+            }
+            let replace = match best_corner {
+                None => true,
+                Some((best_d, best_t)) => {
+                    dist < best_d - 1e-4
+                        || ((dist - best_d).abs() <= 1e-4
+                            && (corner_t - raw_t).abs() < (best_t - raw_t).abs())
+                }
+            };
+            if replace {
+                best_corner = Some((dist, corner_t));
+            }
+        }
+        if let Some((_, corner_t)) = best_corner {
+            return corner_t;
+        }
+    }
+    raw_t
+}
+
+/// Pair two free-sewing clicks `(s, t)` on one boundary into `(range, reversed)`.
+/// On a closed internal shape (`closed_loop`), the closing corner appears at both `0.0` and `1.0`,
+/// so pairing it with another corner takes the shorter arc along the loop rather than wrapping
+/// around the remaining sides.
+pub(super) fn resolve_partial_range(
+    mut s: f64,
+    mut t: f64,
+    closed_loop: bool,
+) -> Option<([f64; 2], bool)> {
+    if closed_loop {
+        let is_closure = |u: f64| u <= 1e-9 || (1.0 - u).abs() <= 1e-9;
+        match (is_closure(s), is_closure(t)) {
+            (true, true) => return None,
+            (true, false) => s = if (1.0 - t).abs() < t { 1.0 } else { 0.0 },
+            (false, true) => t = if (1.0 - s).abs() < s { 1.0 } else { 0.0 },
+            (false, false) => {}
+        }
+    }
+    if (s - t).abs() < 1e-6 {
+        return None;
+    }
+    Some(([s.min(t), s.max(t)], s > t))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1551,5 +1778,255 @@ mod tests {
             );
             assert_eq!(retained, !expected_commit);
         }
+    }
+
+    fn pentagon_panel_template() -> (fashioncraft::garment::GarmentTemplate, Vec<glam::DVec2>) {
+        use fashioncraft::garment::{
+            GarmentTemplate, domain::InternalLine, polygon::PolygonPattern,
+        };
+        use glam::DVec2;
+        let mut template = GarmentTemplate::two_panel_demo();
+        template.version = 2;
+        template.seams.clear();
+        template.panels.truncate(1);
+        template.panels[0].pins.clear();
+        let center = DVec2::new(0.20, 0.20);
+        let radius = 0.08;
+        let pentagon: Vec<DVec2> = (0..5)
+            .map(|k| {
+                let angle = -std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU * (k as f64) / 5.0;
+                center + DVec2::new(radius * angle.cos(), radius * angle.sin())
+            })
+            .collect();
+        template.panels[0].polygon = Some(PolygonPattern {
+            points: vec![
+                DVec2::new(0.0, 0.0),
+                DVec2::new(0.4, 0.0),
+                DVec2::new(0.4, 0.4),
+                DVec2::new(0.0, 0.4),
+            ],
+            edges: vec!["top".into(), "right".into(), "bottom".into(), "left".into()],
+            subdivisions: 2,
+            meshing: None,
+            curves: Default::default(),
+            holes: vec![],
+            lines: vec![InternalLine {
+                id: "pentagon".into(),
+                points: pentagon.clone(),
+                tangents: vec![DVec2::ZERO; 5],
+                closed: true,
+                group: None,
+            }],
+            target_lengths: Default::default(),
+            seam_allowances: Default::default(),
+            notches: Default::default(),
+            corner_treatments: Default::default(),
+        });
+        (template, pentagon)
+    }
+
+    #[test]
+    fn free_sewing_snaps_to_internal_pentagon_corners_and_exact_side_length() {
+        use super::super::board::{Board, SNAP_POINT_PX};
+        use fashioncraft::garment::seam::{BoundaryCurve, BoundaryRef, Side};
+        use glam::DVec2;
+
+        let (template, pentagon) = pentagon_panel_template();
+        let garment = template.compile().unwrap();
+        let panel = &template.panels[0];
+        let compiled_panel = &garment.panels[0];
+        let ids = &compiled_panel.boundaries["pentagon"];
+
+        let mut board = Board::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800., 800.));
+        board.scale = 1200.; // 3 mm = 3.6 px <= SNAP_POINT_PX (10 px)
+        board.center = DVec2::new(0.20, 0.20);
+        let project = |id: usize| Some(board.screen(rect, garment.mesh.uv[id]));
+        let edge = BoundaryRef {
+            reversed: false,
+            panel: panel.id.clone(),
+            side: Side::Top,
+            edge: Some("pentagon".into()),
+            range: [0., 1.],
+        };
+
+        // Test every consecutive side of the pentagon, including the closing side 4 -> 0 and 0 -> 4.
+        for (i, j) in [(0, 1), (1, 2), (2, 3), (3, 4), (4, 0), (0, 4)] {
+            let a = pentagon[i];
+            let b = pentagon[j];
+            let along = (b - a).normalize();
+            // Click 3 mm inward along the side from each corner (3.6 px <= SNAP_POINT_PX).
+            let click_a = board.screen(rect, a + along * 0.003);
+            let click_b = board.screen(rect, b - along * 0.003);
+            let s = boundary_parameter_for(
+                panel,
+                &edge,
+                ids,
+                &garment.mesh.uv,
+                click_a,
+                project,
+                |_| None,
+                Some(SNAP_POINT_PX),
+            );
+            let t = boundary_parameter_for(
+                panel,
+                &edge,
+                ids,
+                &garment.mesh.uv,
+                click_b,
+                project,
+                |_| None,
+                Some(SNAP_POINT_PX),
+            );
+            let (range, reversed) =
+                resolve_partial_range(s, t, true).expect("distinct consecutive corners");
+            let curve = BoundaryCurve::new(&garment.mesh, ids.clone(), range, reversed).unwrap();
+            let start_uv: DVec2 = curve
+                .point(0.)
+                .iter()
+                .map(|&(v, w)| garment.mesh.uv[v] * w)
+                .sum();
+            let end_uv: DVec2 = curve
+                .point(1.)
+                .iter()
+                .map(|&(v, w)| garment.mesh.uv[v] * w)
+                .sum();
+            let expected_len = a.distance(b);
+            assert!(
+                start_uv.distance(a) <= 1e-9,
+                "side {i}->{j}: start {start_uv} != corner {a} (err {:.3e} m)",
+                start_uv.distance(a)
+            );
+            assert!(
+                end_uv.distance(b) <= 1e-9,
+                "side {i}->{j}: end {end_uv} != corner {b} (err {:.3e} m)",
+                end_uv.distance(b)
+            );
+            assert!(
+                (curve.length - expected_len).abs() <= 1e-9,
+                "side {i}->{j}: sewn length {:.9} m != side length {:.9} m (err {:.3e} m)",
+                curve.length,
+                expected_len,
+                (curve.length - expected_len).abs()
+            );
+        }
+
+        // Off-axis click 2.5 mm from a corner (3.0 px <= SNAP_POINT_PX) also snaps to that corner,
+        // and clicking the closing corner twice (0.0 and 1.0) is rejected as the same position.
+        let off_axis = board.screen(rect, pentagon[2] + DVec2::new(0.002, -0.0015));
+        let snapped_c2 = boundary_parameter_for(
+            panel,
+            &edge,
+            ids,
+            &garment.mesh.uv,
+            off_axis,
+            project,
+            |_| None,
+            Some(SNAP_POINT_PX),
+        );
+        assert!((snapped_c2 - 0.4).abs() <= 1e-9);
+        assert_eq!(resolve_partial_range(0.0, 1.0, true), None);
+        assert_eq!(resolve_partial_range(1.0, 0.0, true), None);
+    }
+
+    #[test]
+    fn free_sewing_snaps_to_outer_contour_corners_and_leaves_interior_clicks_unsnapped() {
+        use super::super::board::{Board, SNAP_POINT_PX};
+        use fashioncraft::garment::seam::{BoundaryCurve, BoundaryRef, Side};
+        use glam::DVec2;
+
+        let (template, pentagon) = pentagon_panel_template();
+        let garment = template.compile().unwrap();
+        let panel = &template.panels[0];
+        let compiled_panel = &garment.panels[0];
+
+        let mut board = Board::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800., 800.));
+        board.scale = 1200.;
+        board.center = DVec2::new(0.20, 0.20);
+        let project = |id: usize| Some(board.screen(rect, garment.mesh.uv[id]));
+
+        // 1. Outer contour edge: clicks 3 mm from start/end corners snap to exact endpoints 0 and 1.
+        let top_ids = &compiled_panel.boundaries["top"];
+        let top_edge = BoundaryRef {
+            reversed: false,
+            panel: panel.id.clone(),
+            side: Side::Top,
+            edge: Some("top".into()),
+            range: [0., 1.],
+        };
+        let s_top = boundary_parameter_for(
+            panel,
+            &top_edge,
+            top_ids,
+            &garment.mesh.uv,
+            board.screen(rect, DVec2::new(0.003, 0.0)),
+            project,
+            |_| None,
+            Some(SNAP_POINT_PX),
+        );
+        let t_top = boundary_parameter_for(
+            panel,
+            &top_edge,
+            top_ids,
+            &garment.mesh.uv,
+            board.screen(rect, DVec2::new(0.397, 0.0)),
+            project,
+            |_| None,
+            Some(SNAP_POINT_PX),
+        );
+        assert_eq!(s_top, 0.0, "click near start outer corner must snap to 0.0");
+        assert_eq!(t_top, 1.0, "click near end outer corner must snap to 1.0");
+        let curve =
+            BoundaryCurve::new(&garment.mesh, top_ids.clone(), [s_top, t_top], false).unwrap();
+        assert!((curve.length - 0.4).abs() <= 1e-9);
+
+        // 2. Click far from corners on the pentagon (midpoint of side 1 -> 2, > SNAP_POINT_PX from
+        // every corner) behaves exactly as before without snapping.
+        let pent_ids = &compiled_panel.boundaries["pentagon"];
+        let pent_edge = BoundaryRef {
+            reversed: false,
+            panel: panel.id.clone(),
+            side: Side::Top,
+            edge: Some("pentagon".into()),
+            range: [0., 1.],
+        };
+        let mid_pt = pentagon[1].lerp(pentagon[2], 0.37);
+        let click_mid = board.screen(rect, mid_pt);
+        for corner in &pentagon {
+            assert!(
+                board.screen(rect, *corner).distance(click_mid) > SNAP_POINT_PX * 2.0,
+                "precondition: test click must be well outside snap radius"
+            );
+        }
+        let snapped = boundary_parameter_for(
+            panel,
+            &pent_edge,
+            pent_ids,
+            &garment.mesh.uv,
+            click_mid,
+            project,
+            |_| None,
+            Some(SNAP_POINT_PX),
+        );
+        let unsnapped = boundary_parameter_for(
+            panel,
+            &pent_edge,
+            pent_ids,
+            &garment.mesh.uv,
+            click_mid,
+            project,
+            |_| None,
+            None,
+        );
+        assert_eq!(
+            snapped, unsnapped,
+            "click far from corners must not snap (got {snapped} vs {unsnapped})"
+        );
+        let expected_t = (1.0 + 0.37) / 5.0;
+        assert!(
+            (snapped - expected_t).abs() < 1e-4,
+            "interior click {snapped} != expected {expected_t}"
+        );
     }
 }

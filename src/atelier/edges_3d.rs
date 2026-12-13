@@ -21,6 +21,11 @@ impl Atelier {
         let mut hits = vec![];
         let matrix = self.camera.matrix(rect.width() / rect.height());
         let project = |p| project_matrix(matrix, rect, p);
+        let hit_radius = if self.authoring.tool == Tool::Sew && self.authoring.sewing.partial {
+            super::board::SNAP_POINT_PX
+        } else {
+            9.
+        };
         for panel in &self.scene.garment.panels {
             if !self.panel_shown_3d(&panel.id) {
                 continue;
@@ -33,7 +38,7 @@ impl Atelier {
                         continue;
                     };
                     let distance = segment_distance(pointer, pa, pb);
-                    if distance > 9. {
+                    if distance > hit_radius {
                         continue;
                     }
                     let v = pb - pa;
