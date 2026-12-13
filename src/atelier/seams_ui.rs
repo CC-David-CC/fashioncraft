@@ -42,13 +42,16 @@ impl Atelier {
                 })
         })
     }
-    pub(super) fn remove_seam(&mut self, seam: String) {
+    pub(super) fn remove_seam(&mut self, seam: String) -> bool {
         let ui_lang = self.prefs.language;
         if self.edit(Command::RemoveSeam { seam }) {
             self.authoring.selection.seam = None;
             self.authoring.selection.seam_card = None;
             self.status =
                 i18n::tr(ui_lang, "Seam removed · drape preserved · Ctrl+Z to undo").into();
+            true
+        } else {
+            false
         }
     }
     /// Properties › Piece › Seams: every seam as one compact row (its colour, name, the
@@ -717,7 +720,8 @@ impl Atelier {
         }) {
             return Err(self.status.clone());
         }
-        self.authoring.selection.seam = Some(seam.id.clone());
+        self.authoring
+            .select_seam_in(&self.project.template, seam.id.clone());
         self.prefs.workspace.show_inspector();
         self.status = format!(
             "Seam {} torn from 40 to 60 % · change it under Tears · simulate to see it open",
@@ -731,7 +735,8 @@ impl Atelier {
         let seam = self
             .chosen_seam()
             .ok_or("Select a seam (or a sewn segment) first")?;
-        self.authoring.selection.seam = Some(seam.id.clone());
+        self.authoring
+            .select_seam_in(&self.project.template, seam.id.clone());
         self.prefs.workspace.show_inspector();
         self.status = format!("Tears of seam {} are under Tears in the inspector", seam.id);
         Ok(())

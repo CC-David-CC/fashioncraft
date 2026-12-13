@@ -160,13 +160,7 @@ impl Atelier {
         let current: BTreeSet<String> = self.selected_panels().into_iter().collect();
         let next = inverted(&all, &current, &self.project.template.locked_panels);
         self.cancel_preview();
-        self.authoring.selected = next.iter().next().cloned();
-        self.authoring.selection.panels = next;
-        self.authoring.board.selection.clear();
-        self.authoring.board.selection_panel = None;
-        self.authoring.board.point_groups.clear();
-        self.authoring.anchor = None;
-        self.authoring.edge = None;
+        apply_bulk_panel_selection(&mut self.authoring, next);
         self.status = format!(
             "Selection inverted: {} selected",
             super::garment_display::pieces(self.selected_panels().len())
@@ -185,13 +179,7 @@ impl Atelier {
             .map(|p| p.id.clone())
             .collect();
         self.cancel_preview();
-        self.authoring.selected = next.iter().next().cloned();
-        self.authoring.selection.panels = next;
-        self.authoring.board.selection.clear();
-        self.authoring.board.selection_panel = None;
-        self.authoring.board.point_groups.clear();
-        self.authoring.anchor = None;
-        self.authoring.edge = None;
+        apply_bulk_panel_selection(&mut self.authoring, next);
         self.status = format!(
             "{} selected",
             super::garment_display::pieces(self.selected_panels().len())
@@ -296,6 +284,19 @@ impl Atelier {
             }
         });
     }
+}
+
+pub(super) fn apply_bulk_panel_selection(authoring: &mut AuthoringUi, next: BTreeSet<String>) {
+    authoring.selected = next.iter().next().cloned();
+    authoring.selection.panels = next;
+    authoring.board.selection.clear();
+    authoring.board.selection_panel = None;
+    authoring.board.point_groups.clear();
+    authoring.anchor = None;
+    authoring.edge = None;
+    authoring.selection.seam = None;
+    authoring.selection.seam_card = None;
+    authoring.selection.board_menu = None;
 }
 
 #[cfg(test)]

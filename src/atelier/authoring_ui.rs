@@ -226,6 +226,49 @@ impl AuthoringUi {
         self.selection.seam_card = None;
     }
 
+    pub(super) fn focus_point_drag(&mut self, panel: String, k: usize) {
+        self.anchor = Some((panel, k));
+        self.edge = None;
+        self.selection.seam = None;
+        self.selection.seam_card = None;
+        self.selection.board_menu = None;
+    }
+
+    pub(super) fn focus_body_drag(&mut self) {
+        self.edge = None;
+        self.anchor = None;
+        self.board.selection.clear();
+        self.board.selection_panel = None;
+        self.board.point_groups.clear();
+        self.selection.seam = None;
+        self.selection.seam_card = None;
+        self.selection.board_menu = None;
+    }
+
+    pub(super) fn select_seam_in(
+        &mut self,
+        template: &fashioncraft::garment::GarmentTemplate,
+        seam_id: String,
+    ) {
+        let edge = template
+            .seams
+            .iter()
+            .find(|s| s.id == seam_id)
+            .map(|s| s.a.clone());
+        self.selection.panels.clear();
+        if let Some(ref e) = edge {
+            self.selected = Some(e.panel.clone());
+        }
+        self.edge = edge;
+        self.anchor = None;
+        self.board.selection.clear();
+        self.board.selection_panel = None;
+        self.board.point_groups.clear();
+        self.selection.seam = Some(seam_id);
+        self.selection.seam_card = None;
+        self.selection.board_menu = None;
+    }
+
     /// Resets transient 2D pen draft state and centres the board for `2D Pattern › New sheet`.
     pub(super) fn reset_new_sheet_draft(&mut self) {
         self.dart = None;
