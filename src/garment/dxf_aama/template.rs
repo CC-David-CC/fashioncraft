@@ -481,12 +481,13 @@ const FIT_ERROR_M: f64 = 0.0001;
 const FIT_LENGTH_M: f64 = 0.00002;
 
 /// One boundary rebuilt from the file: where it starts, its cubic handles if it is a curve,
-/// the file's own points along it, and whether its start is an original turn point.
+/// the file's own points along it, whether its start is an original file turn point, and
+/// which original turn-to-turn span it came from.
 struct Boundary {
     start: DVec2,
     curve: Option<[DVec2; 2]>,
-    run: Vec<DVec2>,
     turn_start: bool,
+    orig_span: usize,
 }
 
 /// A projected notch along the outline where piecewise curve fitting should avoid placing an
@@ -499,7 +500,12 @@ struct NotchKeepout {
 /// Smooth central tangent at an interior sample `run[mid]` (pointing forward along `run`).
 /// Returns `None` at a sharp kink (> 30 degrees) so each half uses its own one-sided tangent.
 fn smooth_tangent(run: &[DVec2], mid: usize) -> Option<DVec2> {
-    let (a, b, c) = (run[mid - 1], run[mid], run[mid + 1]);
+    smooth_tangent_triple(run[mid - 1], run[mid], run[mid + 1])
+}
+
+/// Smooth central tangent across three consecutive samples `(a, b, c)` (pointing forward).
+/// Returns `None` at a sharp kink (> 30 degrees) or degenerate adjacent segments.
+fn smooth_tangent_triple(a: DVec2, b: DVec2, c: DVec2) -> Option<DVec2> {
     let (u, v) = ((b - a).normalize_or_zero(), (c - b).normalize_or_zero());
     if u.dot(v) < 30f64.to_radians().cos() {
         return None;
@@ -512,23 +518,54 @@ fn smooth_tangent(run: &[DVec2], mid: usize) -> Option<DVec2> {
     (t.length_squared() > 1e-24).then_some(t)
 }
 
-/// Recursively fit a run of samples between two turn points into piecewise cubics within
+/// Smooth central tangent at vertex `idx` of a closed ring.
+fn smooth_tangent_closed(ring: &[DVec2], idx: usize) -> Option<DVec2> {
+    let n = ring.len();
+    if n < 3 {
+        return None;
+    }
+    smooth_tangent_triple(ring[(idx + n - 1) % n], ring[idx], ring[(idx + 1) % n])
+}
+
+/// Recursively fit a run of samples between two split points into piecewise cubics within
 /// `FIT_ERROR_M` and `FIT_LENGTH_M`, splitting at the sample of largest error (shifted away
-/// from notch keepout zones when possible). Falls back to straight segments only at 2 samples.
+/// from notch keepout zones when possible). For a 2-sample smooth curve sub-span whose end
+/// tangents bend away from the chord, emits a C^1 Hermite cubic instead of a straight chord.
+#[allow(clippy::too_many_arguments)]
 fn fit_span(
     run: &[DVec2],
     start_dir: DVec2,
     end_dir: DVec2,
     turn_start: bool,
+    smooth_join: bool,
+    orig_span: usize,
     keepouts: &[NotchKeepout],
     out: &mut Vec<Boundary>,
 ) {
     if run.len() <= 2 {
+        let curve = if run.len() == 2 && smooth_join {
+            let chord = run[1] - run[0];
+            let len = chord.length();
+            let chord_dir = chord.normalize_or_zero();
+            let u0 = start_dir.normalize_or_zero();
+            let u1 = end_dir.normalize_or_zero();
+            if len > 1e-9
+                && u0.dot(chord_dir) > 0.5
+                && u1.dot(chord_dir) > 0.5
+                && (u0.perp_dot(chord_dir).abs() > 1e-4 || u1.perp_dot(chord_dir).abs() > 1e-4)
+            {
+                Some([run[0] + u0 * (len / 3.), run[1] - u1 * (len / 3.)])
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         out.push(Boundary {
             start: run[0],
-            curve: None,
-            run: run.to_vec(),
+            curve,
             turn_start,
+            orig_span,
         });
         return;
     }
@@ -542,8 +579,8 @@ fn fit_span(
         out.push(Boundary {
             start: run[0],
             curve: None,
-            run: run.to_vec(),
             turn_start,
+            orig_span,
         });
         return;
     }
@@ -555,8 +592,8 @@ fn fit_span(
         out.push(Boundary {
             start: run[0],
             curve: Some([c[1], c[2]]),
-            run: run.to_vec(),
             turn_start,
+            orig_span,
         });
         return;
     }
@@ -586,33 +623,65 @@ fn fit_span(
         start_dir,
         left_end_dir,
         turn_start,
+        smooth_join,
+        orig_span,
         keepouts,
         out,
     );
-    fit_span(&run[mid..], right_start_dir, end_dir, false, keepouts, out);
+    fit_span(
+        &run[mid..],
+        right_start_dir,
+        end_dir,
+        false,
+        smooth_join,
+        orig_span,
+        keepouts,
+        out,
+    );
 }
 
 /// The outline as boundaries: each run between split points is fitted as one cubic or
 /// recursively split into piecewise cubics within `FIT_ERROR_M` and `FIT_LENGTH_M`.
-fn boundaries(points: &[DVec2], splits: &[usize], keepouts: &[NotchKeepout]) -> Vec<Boundary> {
+/// Interior splits that are not in `orig_turns` keep smooth C^1 tangents across the join
+/// (unless the file itself has a > 30 degree kink) and record `turn_start = false`.
+fn boundaries(
+    points: &[DVec2],
+    splits: &[usize],
+    orig_splits: &[usize],
+    orig_turns: &[bool],
+    keepouts: &[NotchKeepout],
+) -> Vec<Boundary> {
     let n = points.len();
+    let orig_set: BTreeMap<usize, usize> = orig_splits
+        .iter()
+        .enumerate()
+        .map(|(span_id, &idx)| (idx, span_id))
+        .collect();
     let mut out = vec![];
+    let mut cur_span = orig_set.get(&splits[0]).copied().unwrap_or(0);
     for (k, &start) in splits.iter().enumerate() {
+        if let Some(&span_id) = orig_set.get(&start) {
+            cur_span = span_id;
+        }
         let end = splits[(k + 1) % splits.len()];
         let count = (end + n - start) % n;
         let count = if count == 0 { n } else { count };
         let run: Vec<DVec2> = (0..=count).map(|j| points[(start + j) % n]).collect();
-        if run.len() == 2 {
-            out.push(Boundary {
-                start: run[0],
-                curve: None,
-                run,
-                turn_start: true,
-            });
-            continue;
-        }
+        let start_is_orig = orig_turns[start];
+        let end_is_orig = orig_turns[end];
+        let smooth_join = !start_is_orig || !end_is_orig;
         let mut back: Vec<DVec2> = run.clone();
         back.reverse();
+        let start_dir = if !start_is_orig {
+            smooth_tangent_closed(points, start).unwrap_or_else(|| start_tangent(&run))
+        } else {
+            start_tangent(&run)
+        };
+        let end_dir = if !end_is_orig {
+            smooth_tangent_closed(points, end).unwrap_or_else(|| -start_tangent(&back))
+        } else {
+            -start_tangent(&back)
+        };
         let run_keepouts: Vec<NotchKeepout> = keepouts
             .iter()
             .filter(|k| {
@@ -626,9 +695,11 @@ fn boundaries(points: &[DVec2], splits: &[usize], keepouts: &[NotchKeepout]) -> 
             .collect();
         fit_span(
             &run,
-            start_tangent(&run),
-            -start_tangent(&back),
-            true,
+            start_dir,
+            end_dir,
+            start_is_orig,
+            smooth_join,
+            cur_span,
             &run_keepouts,
             &mut out,
         );
@@ -768,6 +839,61 @@ pub(crate) fn cut_projection_limit(ring: &[DVec2], vertex: usize, cut: &[DVec2])
     w_in.max(w_out) * miter + CUT_PROJECTION_TOL_M
 }
 
+/// Whether `p` sits on a corner of `ring` (within `tol`): either marked as a turn point
+/// or turning more than 30 degrees between its adjacent segments.
+pub(crate) fn is_ring_corner(ring: &Ring, p: DVec2, tol: f64) -> bool {
+    let n = ring.points.len();
+    if n < 3 {
+        return false;
+    }
+    let Some((i, d)) = ring
+        .points
+        .iter()
+        .enumerate()
+        .map(|(i, q)| (i, q.distance(p)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+    else {
+        return false;
+    };
+    if d > tol {
+        return false;
+    }
+    if ring.turns[i] {
+        return true;
+    }
+    let a = ring.points[(i + n - 1) % n];
+    let (b, c) = (ring.points[i], ring.points[(i + 1) % n]);
+    let (u, v) = ((b - a).normalize_or_zero(), (c - b).normalize_or_zero());
+    u.dot(v) < 30f64.to_radians().cos()
+}
+
+/// Project an off-sew cut-line grade point `at` (which lies on the outer cut ring) onto the
+/// corresponding vertex of `sew_ring` within `cut_projection_limit`.
+/// When `is_cut_corner` is true, prefer vertices marked in `sew_turns` so a concave cut
+/// corner maps to its corresponding sew corner rather than a closer interior curve sample.
+pub(crate) fn project_cut_point_to_sew(
+    sew_ring: &[DVec2],
+    sew_turns: &[bool],
+    cut_outer: &[DVec2],
+    at: DVec2,
+    is_cut_corner: bool,
+) -> Option<usize> {
+    let nearest_matching = |only_turns: bool| -> Option<usize> {
+        sew_ring
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| !only_turns || sew_turns[i])
+            .map(|(i, p)| (i, p.distance(at)))
+            .filter(|&(i, d)| d <= cut_projection_limit(sew_ring, i, cut_outer))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    };
+    if is_cut_corner && let Some(i) = nearest_matching(true) {
+        return Some(i);
+    }
+    nearest_matching(false)
+}
+
 fn rules_differ(a: i64, b: i64, rules: Option<&RuleTable>) -> bool {
     if a == b {
         return false;
@@ -824,14 +950,15 @@ pub fn convert_with_rules(piece: &Piece, rules: Option<&RuleTable>) -> Result<Co
     // Without a `.rul` table, or when a rule has zero growth in all sizes, keep the piecewise
     // cubic fit between turn points and record how many were ignored.
     let cut_outer: Vec<DVec2> = piece.cut.points.iter().map(|p| frame.map(*p)).collect();
-    let orig_turns = turns.clone();
+    let mut orig_turns = turns.clone();
     let mut moving_grade_vertices = BTreeSet::new();
     let mut stationary_grade_vertices = BTreeSet::new();
     let mut sew_layer_rules: BTreeMap<usize, i64> = BTreeMap::new();
     let mut outline_rules: BTreeMap<usize, i64> = BTreeMap::new();
     let mut layer1_sew_conflicts = BTreeSet::new();
     let mut has_non_layer1_outline_grade = false;
-    let mut cut_only_candidates: Vec<(DVec2, i64)> = vec![];
+    let mut off_contour_layer1_points = 0usize;
+    let mut cut_only_candidates: Vec<(DVec2, bool, i64)> = vec![];
     let mut grade_order: Vec<usize> = (0..piece.grade_points.len()).collect();
     grade_order.sort_by_key(|&k| outline_grade_layer_priority(piece.grade_points[k].layer));
     for k in grade_order {
@@ -870,41 +997,92 @@ pub fn convert_with_rules(piece: &Piece, rules: Option<&RuleTable>) -> Result<Co
             if gp.layer != super::layer::BOUNDARY {
                 has_non_layer1_outline_grade = true;
             }
-        } else if piece.sew.is_some()
-            && (gp.layer == super::layer::BOUNDARY
-                || super::read::ring_distance(gp.at, &piece.cut.points) <= GRADE_SPLIT_TOL_M)
-        {
-            cut_only_candidates.push((at, gp.rule));
+        } else if piece.sew.is_some() {
+            // Only points that actually lie on the outer cut ring (`<= GRADE_SPLIT_TOL_M`)
+            // qualify for cut-only projection; stray layer-1 points (e.g., an inner cutout
+            // drawn on layer 1) are ignored with a note.
+            if super::read::ring_distance(gp.at, &piece.cut.points) <= GRADE_SPLIT_TOL_M {
+                let is_cut_corner = is_ring_corner(&piece.cut, gp.at, GRADE_SPLIT_TOL_M);
+                cut_only_candidates.push((at, is_cut_corner, gp.rule));
+            } else if gp.layer == super::layer::BOUNDARY {
+                off_contour_layer1_points += 1;
+            }
         }
     }
     if !has_non_layer1_outline_grade && !cut_only_candidates.is_empty() {
-        for (at, rule) in cut_only_candidates {
-            if let Some((i, d)) = outline
-                .iter()
-                .enumerate()
-                .map(|(i, p)| (i, p.distance(at)))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                && d <= cut_projection_limit(&outline, i, &cut_outer)
+        // Process cut-line corners before interior curve samples so a concave cut corner
+        // always binds to its sew corner before any nearby sample.
+        cut_only_candidates.sort_by_key(|&(_, is_corner, _)| !is_corner);
+        for (at, is_cut_corner, rule) in cut_only_candidates {
+            if let Some(i) =
+                project_cut_point_to_sew(&outline, &orig_turns, &cut_outer, at, is_cut_corner)
             {
                 outline_rules.entry(i).or_insert(rule);
             }
         }
     }
-    for (&i, &rule) in &outline_rules {
-        if orig_turns[i] {
+    let keepouts = notch_keepouts(piece, &frame, &outline);
+    let pre_orig_splits = split_points(&outline, &orig_turns);
+    let outline_len = outline.len();
+    for (k, &orig_start) in pre_orig_splits.iter().enumerate() {
+        let orig_end = pre_orig_splits[(k + 1) % pre_orig_splits.len()];
+        let span_count = (orig_end + outline_len - orig_start) % outline_len;
+        let span_count = if span_count == 0 {
+            outline_len
+        } else {
+            span_count
+        };
+        let interior_count = span_count.saturating_sub(1);
+        let mut span_moving = vec![];
+        for step in 1..span_count {
+            let i = (orig_start + step) % outline_len;
+            if orig_turns[i] {
+                continue;
+            }
+            if let Some(&rule) = outline_rules.get(&i) {
+                if rules.is_some_and(|table| table.rule_moves(rule)) {
+                    span_moving.push(i);
+                } else {
+                    stationary_grade_vertices.insert(i);
+                }
+            }
+        }
+        // Densely tagged smooth curve spans (such as FashionCraft's own export of a curved
+        // edge with a `Target::Curve` rule, where every non-proportional sample carries `# n`)
+        // stay intact here rather than shattering into 2-sample segments; `grading::dxf::attach`
+        // fits their curve rule and refines adaptively via de Casteljau only if needed.
+        let span_is_smooth = (1..span_count).all(|step| {
+            smooth_tangent_closed(&outline, (orig_start + step) % outline_len).is_some()
+        });
+        let dense_curve_tags =
+            span_moving.len() >= 2 && span_moving.len() * 3 >= interior_count && span_is_smooth;
+        if dense_curve_tags {
             continue;
         }
-        if rules.is_some_and(|table| table.rule_moves(rule)) {
+        for i in span_moving {
+            // Avoid placing a boundary vertex inside a notch's end clearance so notches right
+            // on or near a moving interior grade point stay at their exact file position;
+            // `grading::dxf::attach` still applies the rule via `raw_tagged` + keepout-aware
+            // de Casteljau refinement.
+            if keepouts
+                .iter()
+                .any(|k| outline[i].distance(k.at) < k.clearance)
+            {
+                continue;
+            }
             turns[i] = true;
             moving_grade_vertices.insert(i);
-        } else {
-            stationary_grade_vertices.insert(i);
         }
     }
     if !layer1_sew_conflicts.is_empty() {
         notes.push(format!(
             "{} outline grade point(s) had different rules on layers 1 and 14; used layer 14",
             layer1_sew_conflicts.len()
+        ));
+    }
+    if off_contour_layer1_points > 0 {
+        notes.push(format!(
+            "{off_contour_layer1_points} layer-1 grade-rule point(s) not on the sew or cut outline were ignored"
         ));
     }
     let ignored_grade_points = stationary_grade_vertices
@@ -926,10 +1104,15 @@ pub fn convert_with_rules(piece: &Piece, rules: Option<&RuleTable>) -> Result<Co
     {
         outline.rotate_left(first);
         turns.rotate_left(first);
+        orig_turns.rotate_left(first);
     }
-    let splits = split_points(&outline, &turns);
-    let keepouts = notch_keepouts(piece, &frame, &outline);
-    let rebuilt = boundaries(&outline, &splits, &keepouts);
+    let orig_splits = split_points(&outline, &orig_turns);
+    let splits = {
+        let mut all: BTreeSet<usize> = orig_splits.iter().copied().collect();
+        all.extend(split_points(&outline, &turns));
+        all.into_iter().collect::<Vec<_>>()
+    };
+    let rebuilt = boundaries(&outline, &splits, &orig_splits, &orig_turns, &keepouts);
     let points: Vec<DVec2> = rebuilt.iter().map(|b| b.start).collect();
     if points.len() > 4096 {
         return Err(format!(
@@ -995,11 +1178,25 @@ pub fn convert_with_rules(piece: &Piece, rules: Option<&RuleTable>) -> Result<Co
         hole_cuts.push(sew_hole.map(|_| i));
     }
 
-    // Seam allowances, when there is a sew line apart from the cut line.
+    // Seam allowances, when there is a sew line apart from the cut line. Measure each
+    // original turn-to-turn span as a whole so sub-boundaries produced by curve fitting or
+    // moving interior grade points inherit the allowance of their original edge (avoiding
+    // concave-corner miter rays shooting across the piece on short split segments).
     if piece.sew.is_some() {
-        let runs: Vec<&[DVec2]> = rebuilt.iter().map(|b| &b.run[..]).collect();
-        let widths = allowances(&runs, &[&cut_outer]);
-        for (name, width) in edges.iter().zip(widths) {
+        let m = outline.len();
+        let orig_runs: Vec<Vec<DVec2>> = (0..orig_splits.len())
+            .map(|k| {
+                let s = orig_splits[k];
+                let e = orig_splits[(k + 1) % orig_splits.len()];
+                let count = (e + m - s) % m;
+                let count = if count == 0 { m } else { count };
+                (0..=count).map(|j| outline[(s + j) % m]).collect()
+            })
+            .collect();
+        let orig_run_refs: Vec<&[DVec2]> = orig_runs.iter().map(Vec::as_slice).collect();
+        let orig_widths = allowances(&orig_run_refs, &[&cut_outer]);
+        for (name, boundary) in edges.iter().zip(&rebuilt) {
+            let width = orig_widths[boundary.orig_span];
             if width > MAX_ALLOWANCE_M {
                 notes.push(format!(
                     "Seam allowance of {:.1} mm on {name} is over the {:.0} mm limit; left out",
