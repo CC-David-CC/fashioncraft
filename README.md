@@ -68,10 +68,14 @@ A fix release: no new tools.
   zipper is labelled as such (#48); free sewing snaps to corners (#44).
 - **Pattern output for production:** self-sewn darts print as stitching lines with drill holes,
   unfolded pieces no longer say "on the fold", 1:1 print uses the active size, and box pleats take
-  up 4 times their depth (#65).
+  up 4 times their depth (#65); removing a size from one size group no longer changes the others.
 - **DXF-AAMA/ASTM from real pattern CAD:** real CAD exports import with fitted curves and
   notches, and graded sizes follow the CAD's own graded outlines. Some rule-table cases are still
   limited; the release notes list them.
+- **Garments:** neck bands over set-in sleeves (bomber, stand-collar jacket) now join 3 cm off the
+  shoulder, so no band corner sits where the shoulder seam closes.
+- **Unchanged:** Superimpose works as in 0.2.7; its fix for curved or moved targets (#42) moves to
+  0.2.9.
 
 ## See it in action
 
@@ -219,7 +223,8 @@ Proprietary commercial project formats are not supported; open exchange formats 
 [input/output contracts](docs/interoperability.md). DXF-AAMA/ASTM pieces carry their cut and sew
 lines, notches, grain line, name, size and quantity, and units. A graded garment goes out in its
 base size with its grade rules in a `.rul` file beside the DXF, and a DXF with its `.rul` comes in
-graded ([grading](docs/grading.md)). Fold lines and drill holes are not carried yet. See
+graded ([grading](docs/grading.md)). Fold (mirror) lines go out and come back in; drill holes for
+buttons and dart apexes go out but are not read back. See
 [what goes in and out](docs/dxf-aama-astm.md).
 
 ## Platform status
@@ -234,7 +239,8 @@ graded ([grading](docs/grading.md)). Fold lines and drill holes are not carried 
 contacts again within each step, so a walking leg no longer passes through the trousers. Dense
 garments can still keep moving or snag on the body (a sleeve on a spread thumb, for example), a
 little cloth can still sink into a bending knee in a walk, and the CPU path is slow on fine meshes.
-See [the contact model](docs/ogc.md).
+Tailored coats (blazer, trench, peacoat) are still an experimental preview; on Linux x86 the
+trench's lapel notch drapes slightly narrower than on macOS. See [the contact model](docs/ogc.md).
 
 ## Build from source
 
