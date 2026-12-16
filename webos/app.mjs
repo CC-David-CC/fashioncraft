@@ -1,4 +1,4 @@
-import {drawBoard, drawDrape} from './webos/view.mjs';
+import {drawBoard, drawDrape, markPoints} from './webos/view.mjs';
 
 const hashPattern = /^[a-f0-9]{64}$/;
 const extension = '.fashioncraft.json';
@@ -19,6 +19,18 @@ function pathName(value) {
   return path;
 }
 
+// The editor reports seam lengths in metres. Keep editing units consistent with the inputs.
+export function editMessage(message, kind) {
+  const match = /^Seam (.+) has unequal lengths \(([\d.]+), ([\d.]+) m\); set allow_ease explicitly$/.exec(message);
+  if (!match) return message;
+  const [, seam, a, b] = match;
+  const mm = length => (Number(length)*1000).toFixed(1);
+  const sizes = `Seam ${seam} would join ${mm(a)} mm and ${mm(b)} mm.`;
+  return sizes + (kind === 'sew'
+    ? ' Choose matching edges or select Allow unequal edges for this new seam.'
+    : ' Adjust the pattern so both edges match.');
+}
+
 export function mount(host) {
   const session = host.session(), owner = host.storage.workspaceOwner();
   const abort = new AbortController(), {signal} = abort;
@@ -27,6 +39,19 @@ export function mount(host) {
   const header = element('div','',{className:'fashioncraft-toolbar'}), controls = element('div','',{className:'fashioncraft-controls'});
   const status = element('div','Opening FashionCraft…',{className:'fashioncraft-status'});
   status.setAttribute('role','status');
+  const files = element('details','',{className:'fashioncraft-files'});
+  const filesLabel = element('summary');
+  const filesHelp = element('div');
+  files.append(filesLabel,filesHelp);
+  function projectFiles(relative, template = false) {
+    filesLabel.textContent = relative ? 'Linked avatar · keep both files together' : 'Saving and exporting';
+    filesHelp.replaceChildren();
+    if (relative) filesHelp.append(element('code',relative),' is the avatar path from the project folder. ');
+    else if (template) filesHelp.append('Save keeps the template format. ');
+    else filesHelp.append('Save creates an editable project and its avatar OBJ. ');
+    filesHelp.append('Use Save as to put a project and its avatar together in another folder. Export drape OBJ writes only the cloth mesh.');
+  }
+  projectFiles();
   const patternArea = element('section','',{className:'fashioncraft-pattern'});
   const drapeArea = element('section','',{className:'fashioncraft-drape'});
   const views = element('div','',{className:'fashioncraft-views'});
@@ -110,7 +135,12 @@ export function mount(host) {
       .finally(() => { pending=null; stateButtons(); });
   }
   async function edit(value) {
-    const result=await ask('edit',value);
+    let result;
+    try {
+      result=await ask('edit',value);
+    } catch (error) {
+      throw Error(editMessage(error.message,value.kind));
+    }
     dirty=true;
     setView(result.view,result.selected ?? selected);
     text('Unsaved garment changes');
@@ -145,7 +175,7 @@ export function mount(host) {
     const result=await ask('new',template.value);
     binding=null; templateFormat=null; avatarChanged=false;
     host.desktop.updateAccountFileBinding(host.w,{owner,path:null,sha256:null});
-    dirty=false; setView(result.view); text('New garment');
+    projectFiles(); dirty=false; setView(result.view); text('New garment');
   }));
   const undo=button(header,'Undo',() => run(() => history('undo')));
   const redo=button(header,'Redo',() => run(() => history('redo')));
@@ -170,48 +200,71 @@ export function mount(host) {
   const panelSelect=field(patternArea,'Pattern piece',element('select'));
   panelSelect.addEventListener('change',() => choose(panelSelect.value),{signal});
   patternArea.append(board);
-  const boardX=field(controls,'Board X (mm)',number(0));
-  const boardY=field(controls,'Board Y (mm)',number(0));
-  const rotation=field(controls,'Board angle (°)',number(0));
-  button(controls,'Apply layout',() => run(() => edit({
+  function group(label) {
+    const section=element('div','',{className:'fashioncraft-group'});
+    section.setAttribute('role','group');
+    section.setAttribute('aria-label',label);
+    controls.append(section);
+    return section;
+  }
+  const layout=group('Pattern layout');
+  const boardX=field(layout,'Board X (mm)',number(0));
+  const boardY=field(layout,'Board Y (mm)',number(0));
+  const rotation=field(layout,'Board angle (°)',number(0));
+  button(layout,'Apply layout',() => run(() => edit({
     kind:'layout',panel:selected,x:boardX.valueAsNumber/1000,y:boardY.valueAsNumber/1000,rotation:rotation.valueAsNumber,
   })));
-  const placeX=field(controls,'Placement X (mm)',number(0));
-  const placeY=field(controls,'Placement Y (mm)',number(0));
-  const placeZ=field(controls,'Placement Z (mm)',number(0));
-  button(controls,'Apply placement',() => run(() => edit({
+  const placement=group('Mannequin placement');
+  const placeX=field(placement,'Placement X (mm)',number(0));
+  const placeY=field(placement,'Placement Y (mm)',number(0));
+  const placeZ=field(placement,'Placement Z (mm)',number(0));
+  button(placement,'Apply placement',() => run(() => edit({
     kind:'place',panel:selected,x:placeX.valueAsNumber/1000,y:placeY.valueAsNumber/1000,z:placeZ.valueAsNumber/1000,
   })));
-  const anchor=field(controls,'Contour point',element('select'));
-  const anchorX=field(controls,'Point X (mm)',number(0));
-  const anchorY=field(controls,'Point Y (mm)',number(0));
+  const points=group('Contour point edit');
+  const anchor=field(points,'Contour point',element('select'));
+  const anchorX=field(points,'Point X (mm)',number(0));
+  const anchorY=field(points,'Point Y (mm)',number(0));
   anchor.addEventListener('change',showAnchor,{signal});
-  const anchorButton=button(controls,'Move point',() => run(() => edit({
-    kind:'move_anchor',panel:selected,anchor:Number(anchor.value),x:anchorX.valueAsNumber/1000,y:anchorY.valueAsNumber/1000,
-  })));
-  const newWidth=field(controls,'New width (mm)',number(180));
-  const newHeight=field(controls,'New height (mm)',number(260));
-  button(controls,'Add rectangle',() => run(() => edit({
+  const anchorButton=button(points,'Move point',() => run(async () => {
+    const panel=selected, index=Number(anchor.value);
+    const [x,y]=[anchorX.valueAsNumber,anchorY.valueAsNumber];
+    try {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) throw Error('Enter both coordinates in millimetres.');
+      await edit({kind:'move_anchor',panel,anchor:index,x:x/1000,y:y/1000});
+    } catch (error) {
+      if (panel!==selected || index!==Number(anchor.value)) throw error;
+      showAnchor();
+      text(`Point ${index+1} stayed at X ${anchorX.value}, Y ${anchorY.value} mm. ${error.message}`);
+    }
+  }));
+  const pieces=group('Pattern pieces');
+  const newWidth=field(pieces,'New width (mm)',number(180));
+  const newHeight=field(pieces,'New height (mm)',number(260));
+  button(pieces,'Add rectangle',() => run(() => edit({
     kind:'add_rectangle',x:0,y:0,width:newWidth.valueAsNumber/1000,height:newHeight.valueAsNumber/1000,
   })));
-  button(controls,'Remove piece',() => run(async () => {
+  button(pieces,'Remove piece',() => run(async () => {
     if (await host.ui.confirm('Remove the selected pattern piece?',{confirmLabel:'Remove',signal})) {
       await edit({kind:'remove_panel',panel:selected});
     }
   }));
-  const edgeA=field(controls,'Seam edge A',element('select'));
-  const edgeB=field(controls,'Seam edge B',element('select'));
-  const reverse=field(controls,'Reverse seam direction',element('input','',{type:'checkbox',checked:true}));
-  const ease=field(controls,'Allow unequal edges',element('input','',{type:'checkbox'}));
-  const sew=button(controls,'Sew edges',() => run(() => edit({
+  const sewing=group('Seams');
+  const edgeA=field(sewing,'Seam edge A',element('select'));
+  const edgeB=field(sewing,'Seam edge B',element('select'));
+  const reverse=field(sewing,'Reverse seam direction',element('input','',{type:'checkbox',checked:true}));
+  const ease=field(sewing,'Allow unequal edges',element('input','',{type:'checkbox'}));
+  const sew=button(sewing,'Sew edges',() => run(() => edit({
     kind:'sew',a:JSON.parse(edgeA.value),b:JSON.parse(edgeB.value),reverse:reverse.checked,ease:ease.checked,
   })));
-  const seams=field(controls,'Existing seam',element('select'));
-  const unsew=button(controls,'Remove seam',() => run(() => edit({kind:'remove_seam',seam:seams.value})));
+  const seams=field(sewing,'Existing seam',element('select'));
+  const unsew=button(sewing,'Remove seam',() => run(() => edit({kind:'remove_seam',seam:seams.value})));
   views.append(patternArea,drapeArea);
-  app.append(style,header,status,views,controls);
+  app.append(style,header,status,files,views,controls);
   const resize=new ResizeObserver(renderDrape);
   resize.observe(canvas);
+  const boardResize=new ResizeObserver(markSelection);
+  boardResize.observe(board);
 
   async function step() {
     const data=await ask('step');
@@ -227,9 +280,20 @@ export function mount(host) {
     if (playing) timer=setTimeout(loop,0);
   }
   function renderDrape() { if (avatar && view) drawDrape(canvas,avatar,view,Number(yaw.value)); }
+  function markSelection() {
+    if (!view) return;
+    const piece=view.panels.find(panel => panel.id===selected);
+    markPoints(board,piece,Number(anchor.value),index => {
+      anchor.value=String(index);
+      showAnchor();
+      anchor.focus({preventScroll:true});
+    });
+  }
   function showAnchor() {
     const point=view?.panels.find(panel => panel.id===selected)?.anchors[Number(anchor.value)];
-    if (point) [anchorX.value,anchorY.value]=point.map(x => (x*1000).toFixed(1));
+    anchorX.disabled=anchorY.disabled=anchor.disabled=!point;
+    [anchorX.value,anchorY.value]=point ? point.map(x => (x*1000).toFixed(1)) : ['',''];
+    markSelection();
   }
   function choose(id) {
     const panel=view.panels.find(row => row.id===id);
@@ -239,8 +303,8 @@ export function mount(host) {
     rotation.value=String(panel.rotation);
     [placeX.value,placeY.value,placeZ.value]=panel.placement.map(x => (x*1000).toFixed(1));
     options(anchor,panel.anchors.map((_,i) => [String(i),'Point '+(i+1)]),anchor.value);
-    showAnchor();
     drawBoard(board,view,selected,choose);
+    showAnchor();
     stateButtons();
   }
   function setView(next, selection) {
@@ -276,6 +340,7 @@ export function mount(host) {
     avatar = result.avatar;
     dirty=true; avatarChanged=true;
     setView(result.view,selected);
+    projectFiles(null,!!templateFormat);
     text('Opened avatar '+path.split('/').at(-1));
   }
   async function load(path,expected) {
@@ -293,7 +358,10 @@ export function mount(host) {
       const relative = metadata.avatar_path;
       if (relative.startsWith('/') || relative.includes(':')) throw Error('The avatar must be a relative OBJ file in My files.');
       const assetPath = pathName(path.slice(0,path.lastIndexOf('/')+1) + relative);
-      const asset = await ctx.files.read(assetPath,{signal});
+      const asset = await ctx.files.read(assetPath,{signal}).catch(error => {
+        if (error.status===404) throw Error(`Missing avatar. Restore ${relative} relative to the project folder and reopen the project.`);
+        throw error;
+      });
       check();
       if (asset.data.byteLength > 8*1024*1024) throw Error('The linked avatar exceeds 8 MiB.');
       result = await ask('open-fitting',{source,avatar:decoder.decode(asset.data)});
@@ -304,6 +372,7 @@ export function mount(host) {
     templateFormat = fitting ? null : metadata.format; avatarChanged=false;
     check();
     bind(path,file.sha256);
+    projectFiles(fitting ? metadata.avatar_path : null,!fitting);
     setView(result.view); dirty=false;
     text('Opened '+path.split('/').at(-1));
   }
@@ -326,7 +395,7 @@ export function mount(host) {
       const current = await ctx.files.read(path,{signal});
       if (current.sha256 !== sha) throw Error('The linked avatar changed. Choose a different folder.');
     }
-    return json;
+    return {json,name};
   }
   async function save(as) {
     check();
@@ -343,11 +412,12 @@ export function mount(host) {
     }
     const templateOnly = templateFormat && path === binding?.path;
     if (templateOnly && avatarChanged) throw Error('Use Save as to keep the replacement avatar in a fitting project.');
-    const json = templateOnly ? await ask('document',templateFormat) : await fittingDocument(path);
+    const {json,name} = templateOnly ? {json:await ask('document',templateFormat)} : await fittingDocument(path);
     check();
     const revision=await ctx.files.write(path,new Blob([json],{type:'application/json'}),binding?.path===path?binding.sha256:null,{signal});
     check();
     bind(path,revision.sha256); if (!templateOnly) templateFormat=null; avatarChanged=false; dirty=false;
+    projectFiles(name,templateOnly);
     text('Saved '+path.split('/').at(-1));
   }
   const ready=(async () => {
@@ -383,7 +453,7 @@ export function mount(host) {
     inspect:() => ({ready:!!view,path:binding?.path??null,pieces:view?.panels.length??0,time:view?.time??0,dirty}),
     async requestClose() { pause(); if (pending) await pending.catch(() => {}); return discard(); },
     dispose() {
-      pause(); unregister?.(); abort.abort(); resize.disconnect(); worker.terminate();
+      pause(); unregister?.(); abort.abort(); resize.disconnect(); boardResize.disconnect(); worker.terminate();
       for (const request of pendingMessages.values()) request.reject(new DOMException('FashionCraft closed.','AbortError'));
       pendingMessages.clear();
     },

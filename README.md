@@ -31,6 +31,23 @@
   <a href="#download">Other files and first-launch notes</a> · <a href="https://github.com/opopina/fashioncraft/releases">All releases</a></sub>
 </p>
 
+## WebOS browser workspace
+
+Open **Crafts → FashionCraft** to edit a T-shirt. Pick a dot on the pattern or
+use **Contour point**. The numbered marker follows the selection. Edit in
+millimetres and choose **Move point**. If an edit would mismatch a seam,
+the accepted coordinates return and the message shows both edge lengths.
+
+**Save** creates a fitting project and a linked avatar OBJ. Keep the files
+together. Expand **Linked avatar** for the exact path. **Save as** copies the
+pair into another folder. **Export drape OBJ** saves just the cloth mesh.
+
+The WebOS solver runs in a CPU WebAssembly worker with an SVG pattern board
+and a 2D canvas preview. The guest workflow passed a Chromium preview using
+NVIDIA graphics and SwiftShader software rendering, including editing, stepping
+the solver, exporting, saving, reopening and tiling beside Files. This check
+covers a short fitting session. [Browser build and tests](webos/README.md).
+
 <p align="center">
   <img src="docs/screenshots/fashioncraft-workspace.png" alt="FashionCraft on macOS: cargo trousers draped on an avatar in the 3D view, their four pieces on the 2D board, and the object browser and property editor at the right">
 </p>

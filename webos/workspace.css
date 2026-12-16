@@ -45,3 +45,31 @@
 .fashioncraft-app svg [role=button] { cursor: pointer; }
 .fashioncraft-app svg [role=button]:focus { outline: 3px solid var(--fashioncraft-focus); }
 .fashioncraft-app canvas { background: #192624; }
+.fashioncraft-files { overflow-wrap: anywhere; }
+.fashioncraft-files summary { cursor: pointer; color: var(--fashioncraft-focus); }
+.fashioncraft-files div { padding: .35rem 0; }
+.fashioncraft-files code { user-select: all; }
+.fashioncraft-points > circle {
+  fill: #163936;
+  stroke: #ffdf75;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  cursor: pointer;
+}
+.fashioncraft-points > circle:hover { fill: #ffdf75; }
+.fashioncraft-points > g { fill: #ffdf75; stroke: #163936; stroke-width: 1.5; }
+.fashioncraft-points text { stroke: none; fill: #163936; font: bold 12px system-ui, sans-serif; }
+.fashioncraft-controls .fashioncraft-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .5rem;
+  min-width: 0;
+  border-inline-start: 2px solid var(--fashioncraft-border);
+  padding-inline-start: .45rem;
+}
+.fashioncraft-controls .fashioncraft-group:focus-within { border-color: var(--fashioncraft-focus); }
+/* Keep the measurements reachable when the file details are expanded. */
+.fashioncraft-app .fashioncraft-files[open] ~ .fashioncraft-views :is(svg,canvas) {
+  height: clamp(12rem,28vh,24rem);
+}

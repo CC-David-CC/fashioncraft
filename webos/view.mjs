@@ -94,3 +94,42 @@ export function drawDrape(canvas, avatar, view, angle) {
     }
   }
 }
+
+// Sizes follow the board's actual scale so the marker stays legible in a half window.
+// The native Contour point selector is also the keyboard control for these handles.
+export function markPoints(board, panel, selected, pick) {
+  board.querySelector('.fashioncraft-points')?.remove();
+  if (!panel?.anchors.length || !board.clientWidth || !board.clientHeight) return;
+  const box=board.viewBox.baseVal;
+  const px=Math.max(box.width/board.clientWidth,box.height/board.clientHeight);
+  const layer=svg('g', {class:'fashioncraft-points','aria-hidden':'true'});
+  const points=panel.anchors.map(point => boardPoint(panel,point));
+  points.forEach(([cx,cy],index) => {
+    const dot=svg('circle',{cx,cy,r:(index===selected ? 4 : 3)*px,'data-point':index+1});
+    const title=svg('title',{});
+    title.textContent='Point '+(index+1);
+    dot.append(title);
+    layer.append(dot);
+  });
+  // Pick the nearest anchor even where two hit areas overlap.
+  layer.addEventListener('click',event => {
+    const matrix=board.getScreenCTM();
+    if (!matrix) return;
+    const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
+    let best=Infinity, index=0;
+    points.forEach(([x,y],i) => {
+      const distance=Math.hypot(x-p.x,y-p.y);
+      if (distance<best) { best=distance; index=i; }
+    });
+    pick(index);
+  });
+  const [x,y]=points[selected];
+  const dy=y-box.y<34*px ? 24 : -24;
+  const dx=x-box.x<16*px ? 14 : x>box.x+box.width-16*px ? -14 : 0;
+  const badge=svg('g',{transform:`translate(${x} ${y}) scale(${px})`,'pointer-events':'none'});
+  const label=svg('text',{x:dx,y:dy+4,'text-anchor':'middle'});
+  label.textContent=String(selected+1);
+  badge.append(svg('line',{x1:0,y1:0,x2:dx,y2:dy}),svg('circle',{cx:dx,cy:dy,r:12}),label);
+  layer.append(badge);
+  board.append(layer);
+}
